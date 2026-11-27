@@ -20,6 +20,7 @@ enum class LineGraphScale : u8
 struct LineGraphDesc
 {
 	u32            sampleCount     = 256;
+	u32            maxGapSamples   = 4;
 	LineGraphScale scale           = LineGraphScale::Linear;
 	float          minScale        = 1.0f;
 	float          logMin          = 0.1f;
@@ -36,7 +37,8 @@ public:
 	explicit LineGraph(const LineGraphDesc& desc = LineGraphDesc());
 
 	u32  addSeries(const char* name, ColorRGBA8 color);
-	void addSample(u32 series, float value);
+	void beginSample(u64 sampleIndex);
+	void setSample(u32 series, u64 sampleIndex, float value);
 	u32  addReferenceLine(float value, ColorRGBA8 color, const char* name);
 	void setReferenceLine(u32 line, float value, const char* name);
 
@@ -50,8 +52,6 @@ private:
 		String              name;
 		ColorRGBA8          color;
 		DynamicArray<float> samples;
-		u32                 next  = 0;
-		u32                 count = 0;
 	};
 
 	struct ReferenceLine
@@ -64,6 +64,8 @@ private:
 	LineGraphDesc               m_desc;
 	DynamicArray<Series>        m_series;
 	DynamicArray<ReferenceLine> m_referenceLines;
+	u64                         m_newestSample = 0;
+	bool                        m_hasSamples   = false;
 };
 
 } // namespace Rush

@@ -15,6 +15,7 @@ namespace
 
 struct SeriesStats
 {
+	u32   count = 0;
 	float last = 0.0f;
 	float min  = 0.0f;
 	float avg  = 0.0f;
@@ -99,17 +100,40 @@ u32 LineGraph::addSeries(const char* name, ColorRGBA8 color)
 	Series series;
 	series.name  = name;
 	series.color = color;
-	series.samples.resize(m_desc.sampleCount, 0.0f);
+	series.samples.resize(m_desc.sampleCount, NAN);
 	m_series.push_back(std::move(series));
 	return u32(m_series.size() - 1);
 }
 
-void LineGraph::addSample(u32 series, float value)
+void LineGraph::beginSample(u64 sampleIndex)
 {
-	Series& s         = m_series[series];
-	s.samples[s.next] = value;
-	s.next            = (s.next + 1) % m_desc.sampleCount;
-	s.count           = min(s.count + 1, m_desc.sampleCount);
+	if (m_hasSamples && sampleIndex <= m_newestSample)
+	{
+		return;
+	}
+
+	const u64 oldestKept = sampleIndex - min<u64>(sampleIndex, m_desc.sampleCount - 1);
+	const u64 first      = m_hasSamples ? max(m_newestSample + 1, oldestKept) : oldestKept;
+	for (u64 index = first; index <= sampleIndex; ++index)
+	{
+		for (Series& series : m_series)
+		{
+			series.samples[index % m_desc.sampleCount] = NAN;
+		}
+	}
+
+	m_newestSample = sampleIndex;
+	m_hasSamples   = true;
+}
+
+void LineGraph::setSample(u32 series, u64 sampleIndex, float value)
+{
+	if (!m_hasSamples || sampleIndex > m_newestSample || m_newestSample - sampleIndex >= m_desc.sampleCount)
+	{
+		return;
+	}
+
+	m_series[series].samples[sampleIndex % m_desc.sampleCount] = value;
 }
 
 u32 LineGraph::addReferenceLine(float value, ColorRGBA8 color, const char* name)
@@ -128,6 +152,8 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 {
 	const u32 sampleCount = m_desc.sampleCount;
 
+	auto sampleSlot = [&](u32 column) { return u32((m_newestSample + 1 + column) % sampleCount); };
+
 	DynamicArray<SeriesStats> stats;
 	stats.resize(m_series.size());
 
@@ -135,26 +161,33 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 	for (size_t seriesIndex = 0; seriesIndex < m_series.size(); ++seriesIndex)
 	{
 		const Series& series = m_series[seriesIndex];
-		if (series.count == 0)
+		SeriesStats&  s      = stats[seriesIndex];
+		s.min                = FLT_MAX;
+		s.max                = -FLT_MAX;
+
+		double sum = 0.0;
+		for (u32 column = 0; column < sampleCount; ++column)
 		{
+			const float value = series.samples[sampleSlot(column)];
+			if (isnan(value))
+			{
+				continue;
+			}
+
+			s.min  = min(s.min, value);
+			s.max  = max(s.max, value);
+			s.last = value;
+			sum += value;
+			++s.count;
+		}
+
+		if (s.count == 0)
+		{
+			s = {};
 			continue;
 		}
 
-		SeriesStats& s     = stats[seriesIndex];
-		s.min              = FLT_MAX;
-		s.max              = -FLT_MAX;
-		double       sum   = 0.0;
-		const u32    first = (series.next + sampleCount - series.count) % sampleCount;
-		for (u32 i = 0; i < series.count; ++i)
-		{
-			const float value = series.samples[(first + i) % sampleCount];
-			s.min             = min(s.min, value);
-			s.max             = max(s.max, value);
-			sum += value;
-		}
-		s.avg  = float(sum / series.count);
-		s.last = series.samples[(series.next + sampleCount - 1) % sampleCount];
-
+		s.avg    = float(sum / s.count);
 		maxValue = max(maxValue, s.max);
 	}
 
@@ -336,12 +369,30 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 
 	for (const Series& series : m_series)
 	{
-		const u32 offset = sampleCount - series.count;
-		for (u32 i = offset + 1; i < sampleCount; ++i)
+		bool  hasPrevious    = false;
+		u32   previousColumn = 0;
+		float previousValue  = 0.0f;
+		for (u32 column = 0; column < sampleCount; ++column)
 		{
-			const float prevValue = series.samples[(series.next + i - 1) % sampleCount];
-			const float currValue = series.samples[(series.next + i) % sampleCount];
-			prim->drawLine(Vec2(toX(float(i - 1)), toY(prevValue)), Vec2(toX(float(i)), toY(currValue)), series.color);
+			const float value = series.samples[sampleSlot(column)];
+			if (isnan(value))
+			{
+				continue;
+			}
+
+			const Vec2 point(toX(float(column)), toY(value));
+			if (hasPrevious && column - previousColumn - 1 <= m_desc.maxGapSamples)
+			{
+				prim->drawLine(Vec2(toX(float(previousColumn)), toY(previousValue)), point, series.color);
+			}
+			else
+			{
+				prim->drawRect(Box2(point - Vec2(1.0f), point + Vec2(1.0f)), series.color);
+			}
+
+			hasPrevious    = true;
+			previousColumn = column;
+			previousValue  = value;
 		}
 	}
 
@@ -373,8 +424,8 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 
 	const float legendWidth  = TextPadding + nameWidth + StatColumns * (ColumnGap + statWidth) + TextPadding;
 	const float legendHeight = TextPadding + float(m_series.size() + 1) * (lineHeight + TextPadding);
-	const Box2  legendRect(plotRect.m_max.x - TextPadding - legendWidth, plotRect.m_min.y + TextPadding,
-	    plotRect.m_max.x - TextPadding, plotRect.m_min.y + TextPadding + legendHeight);
+	const Box2  legendRect(plotRect.m_min.x + TextPadding, plotRect.m_max.y - TextPadding - legendHeight,
+	    plotRect.m_min.x + TextPadding + legendWidth, plotRect.m_max.y - TextPadding);
 
 	prim->drawRect(legendRect, LegendColor);
 	prim->drawLine(Vec2(legendRect.m_min.x, legendRect.m_min.y), Vec2(legendRect.m_max.x, legendRect.m_min.y), AxisColor);
@@ -403,7 +454,7 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 		const float        values[StatColumns] = {s.last, s.min, s.avg, s.max};
 		for (u32 column = 0; column < StatColumns; ++column)
 		{
-			if (series.count == 0)
+			if (s.count == 0)
 			{
 				snprintf(str, sizeof(str), "-");
 			}
@@ -413,7 +464,7 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 			}
 
 			const float width = font->measure(str).x;
-			drawText(font, prim, Vec2(statX(column) + statWidth - width, rowY), str, TextColor);
+			drawText(font, prim, Vec2(statX(column) + statWidth - width, rowY), str, series.color);
 		}
 	}
 

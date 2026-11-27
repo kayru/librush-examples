@@ -7,13 +7,130 @@
 #include <Rush/Window.h>
 
 #include <Common/ExampleApp.h>
+#include <Common/FramePacer.h>
+#include <Common/CommandLine.h>
 #include <Common/LineGraph.h>
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace
 {
+
+bool g_noPacing   = false;
+u32  g_targetRate = 0;
+int  g_presentMode = -1;
+
+const ColorRGBA8 KeyColor   = ColorRGBA8(255, 210, 90);
+const ColorRGBA8 LabelColor = ColorRGBA8(190, 190, 190);
+const ColorRGBA8 ValueColor = ColorRGBA8(255, 255, 255);
+const ColorRGBA8 UnitColor  = ColorRGBA8(115, 115, 115);
+
+bool isDigit(char c)
+{
+	return c >= '0' && c <= '9';
+}
+
+bool isNumberChar(const char* str, size_t i)
+{
+	if (isDigit(str[i]))
+	{
+		return true;
+	}
+
+	return str[i] == '.' && i > 0 && isDigit(str[i - 1]) && isDigit(str[i + 1]);
+}
+
+Vec2 drawValue(BitmapFontRenderer* font, PrimitiveBatch* prim, Vec2 pos, const char* value)
+{
+	const size_t length = strlen(value);
+
+	bool hasNumber = false;
+	for (size_t i = 0; i < length; ++i)
+	{
+		hasNumber = hasNumber || isDigit(value[i]);
+	}
+
+	if (!hasNumber)
+	{
+		return font->draw(prim, pos, value, ValueColor);
+	}
+
+	char   segment[64];
+	size_t start = 0;
+	while (start < length)
+	{
+		const bool number = isNumberChar(value, start);
+		size_t     end    = start;
+		while (end < length && isNumberChar(value, end) == number)
+		{
+			++end;
+		}
+
+		const size_t segmentLength = min(end - start, sizeof(segment) - 1);
+		memcpy(segment, value + start, segmentLength);
+		segment[segmentLength] = 0;
+
+		pos.x = font->draw(prim, pos, segment, number ? ValueColor : UnitColor).x;
+		start = end;
+	}
+
+	return pos;
+}
+
+const u32 TargetRates[] = {240, 144, 120, 90, 60, 50, 48, 40, 30, 24, 20, 15};
+
+u32 fasterRate(u32 rate)
+{
+	u32 result = 0;
+	for (const u32 candidate : TargetRates)
+	{
+		if (rate != 0 && candidate > rate)
+		{
+			result = candidate;
+		}
+	}
+	return result;
+}
+
+u32 slowerRate(u32 rate)
+{
+	for (const u32 candidate : TargetRates)
+	{
+		if (rate == 0 || candidate < rate)
+		{
+			return candidate;
+		}
+	}
+	return rate;
+}
+
+const char* presentModeName(GfxPresentMode mode)
+{
+	switch (mode)
+	{
+	case GfxPresentMode::FifoRelaxed: return "FIFO relaxed";
+	case GfxPresentMode::Mailbox: return "mailbox";
+	case GfxPresentMode::Immediate: return "immediate";
+	default: return "FIFO";
+	}
+}
+
+GfxPresentMode nextPresentMode(GfxPresentMode mode)
+{
+	const GfxCapability& caps  = Gfx_GetCapability();
+	const u32            count = u32(GfxPresentMode::count);
+	for (u32 step = 1; step <= count; ++step)
+	{
+		const GfxPresentMode candidate = GfxPresentMode((u32(mode) + step) % count);
+		if (caps.supportsPresentMode(candidate))
+		{
+			return candidate;
+		}
+	}
+	return mode;
+}
 
 const char* presentStageName(GfxPresentStage stage)
 {
@@ -40,10 +157,18 @@ public:
 	VSyncApp()
 	{
 		m_lastFrameStartNs = Timer::nowNs();
+		m_vsyncOnInterval  = max(1u, m_presentInterval);
+		if (g_presentMode >= 0)
+		{
+			const GfxPresentMode mode = GfxPresentMode(g_presentMode);
+			Gfx_SetPresentMode(mode);
+			m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
+		}
+		m_events.setOwner(m_window);
 
 		m_frameSeries           = m_frameGraph.addSeries("CPU frame", ColorRGBA8(255, 192, 64));
-		m_displayIntervalSeries = m_frameGraph.addSeries("Display interval", ColorRGBA8(64, 224, 224));
-		m_presentLatencySeries  = m_frameGraph.addSeries("Present latency", ColorRGBA8(192, 128, 255));
+		m_displayedTimeSeries   = m_frameGraph.addSeries("Displayed time", ColorRGBA8(64, 224, 224));
+		m_inputLatencySeries    = m_frameGraph.addSeries("Input latency", ColorRGBA8(192, 128, 255));
 		m_displayWaitSeries     = m_frameGraph.addSeries("Display wait", ColorRGBA8(255, 96, 160));
 		m_gpuTimeSeries         = m_frameGraph.addSeries("GPU time", ColorRGBA8(200, 220, 80));
 		m_gpuBusySeries         = m_frameGraph.addSeries("GPU busy", ColorRGBA8(64, 160, 255));
@@ -57,18 +182,26 @@ public:
 		const u64 deltaNs      = frameStartNs - m_lastFrameStartNs;
 		m_lastFrameStartNs     = frameStartNs;
 
+		const u64 frameIndex = Gfx_GetFrameIndex();
+		m_frameGraph.beginSample(frameIndex);
+
 		const u64 displayWaitNs = Gfx_Stats().displayWaitNs;
 		Gfx_ResetStats();
 
-		recordPresentStart(frameStartNs);
+		handleKeys();
+
+		recordPresentStart(frameStartNs, frameIndex);
 		updateDisplayTiming();
 		readPresentTimings();
 		readGpuTimings();
 
-		m_frameGraph.addSample(m_frameSeries, nsToMs(deltaNs));
-		m_frameGraph.addSample(m_displayWaitSeries, nsToMs(displayWaitNs));
+		if (frameIndex != 0)
+		{
+			m_frameGraph.setSample(m_frameSeries, frameIndex - 1, nsToMs(deltaNs));
+			m_frameGraph.setSample(m_displayWaitSeries, frameIndex - 1, nsToMs(displayWaitNs));
+		}
 
-		const double expectedFrameMs = m_presentInterval * (m_refreshNs ? double(m_refreshNs) * 1e-6 : DefaultRefreshMs);
+		const double expectedFrameMs = expectedRefreshes() * (m_refreshNs ? double(m_refreshNs) * 1e-6 : DefaultRefreshMs);
 		const double deltaMs         = double(deltaNs) * 1e-6;
 		if (m_presentInterval != 0 && deltaMs > expectedFrameMs * 1.05)
 		{
@@ -130,15 +263,107 @@ public:
 		Gfx_EndPass(ctx);
 
 		++m_frameCounter;
+
+		scheduleNextFrame();
 	}
 
 private:
-	void recordPresentStart(u64 frameStartNs)
+	void handleKeys()
+	{
+		for (const WindowEvent& e : m_events)
+		{
+			if (e.type != WindowEventType_KeyDown)
+			{
+				continue;
+			}
+
+			switch (e.code)
+			{
+			case Key_V:
+				if (m_presentInterval != 0 && m_targetIntervalNs == 0)
+				{
+					m_targetIntervalNs = m_refreshNs;
+				}
+
+				m_presentInterval = m_presentInterval != 0 ? 0 : m_vsyncOnInterval;
+				Gfx_SetPresentInterval(m_presentInterval);
+				m_pacer.reset();
+				break;
+			case Key_M:
+			{
+				const GfxPresentMode mode = nextPresentMode(Gfx_GetPresentMode());
+				if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetIntervalNs == 0)
+				{
+					m_targetIntervalNs = m_refreshNs;
+				}
+
+				Gfx_SetPresentMode(mode);
+				m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
+				m_pacer.reset();
+				break;
+			}
+			case Key_P:
+				m_pacing = !m_pacing;
+				m_pacer.reset();
+				break;
+			case Key_Up: stepTargetRate(true); break;
+			case Key_Down: stepTargetRate(false); break;
+			default: break;
+			}
+		}
+
+		m_events.clear();
+	}
+
+	u64 targetIntervalNs() const
+	{
+		return m_targetIntervalNs;
+	}
+
+	void stepTargetRate(bool faster)
+	{
+		if (m_presentInterval != 0 && m_refreshNs != 0)
+		{
+			const u64 refreshes = m_targetIntervalNs != 0 ? m_pacer.refreshesPerFrame(m_targetIntervalNs) : 1;
+			const u64 next      = faster ? max<u64>(1, refreshes - 1) : min<u64>(MaxTargetRefreshes, refreshes + 1);
+			m_targetIntervalNs  = next * m_refreshNs;
+			return;
+		}
+
+		const u32 rate     = m_targetIntervalNs != 0 ? u32(1e9 / double(m_targetIntervalNs) + 0.5) : 0;
+		const u32 nextRate = faster ? fasterRate(rate) : slowerRate(rate);
+		m_targetIntervalNs = nextRate != 0 ? 1'000'000'000ull / nextRate : 0;
+	}
+
+	u64 expectedRefreshes() const
+	{
+		const u64 intervalNs = targetIntervalNs();
+		return intervalNs != 0 ? m_pacer.refreshesPerFrame(intervalNs) : m_presentInterval;
+	}
+
+	void scheduleNextFrame()
+	{
+		const u64 intervalNs = targetIntervalNs();
+		if (!m_pacing && intervalNs == 0)
+		{
+			return;
+		}
+
+		const bool alignToDisplay = m_pacing && m_presentInterval != 0;
+		const u64  startNs =
+		    m_pacer.scheduleNextFrame(Timer::nowNs(), Gfx_GetLastPresentId() + 1, intervalNs, alignToDisplay);
+		if (startNs != 0)
+		{
+			Platform_SetNextFrameStart(startNs);
+		}
+	}
+
+	void recordPresentStart(u64 frameStartNs, u64 frameIndex)
 	{
 		const u64 lastPresentId = Gfx_GetLastPresentId();
 		if (lastPresentId != 0 && lastPresentId != m_lastRecordedPresentId && m_previousFrameStartNs != 0)
 		{
-			m_presentStarts[lastPresentId % PresentStartCount] = {lastPresentId, m_previousFrameStartNs};
+			m_presentStarts[lastPresentId % PresentStartCount] = {lastPresentId, m_previousFrameStartNs, frameIndex - 1};
 			m_lastRecordedPresentId                            = lastPresentId;
 		}
 
@@ -154,6 +379,7 @@ private:
 		}
 
 		m_refreshNs = refreshNs;
+		m_pacer.setRefresh(refreshNs);
 
 		char name[32];
 		snprintf(name, sizeof(name), "%.0f Hz", 1e9 / double(refreshNs));
@@ -177,32 +403,41 @@ private:
 	{
 		if (report.presentedNs == 0)
 		{
-			m_lastPresentedId = 0;
 			return;
 		}
 
-		if (m_lastPresentedId != 0 && report.presentId == m_lastPresentedId + 1 && report.presentedNs > m_lastPresentedNs)
+		m_pacer.addPresentTiming(report.presentId, report.presentedNs);
+
+		const PresentStart& start      = m_presentStarts[report.presentId % PresentStartCount];
+		const bool          knownStart = start.presentId == report.presentId;
+
+		if (m_lastPresentedId != 0 && report.presentId > m_lastPresentedId && report.presentedNs > m_lastPresentedNs)
 		{
 			const u64 intervalNs = report.presentedNs - m_lastPresentedNs;
-			m_frameGraph.addSample(m_displayIntervalSeries, nsToMs(intervalNs));
+			if (m_lastPresentedFrameKnown)
+			{
+				m_frameGraph.setSample(m_displayedTimeSeries, m_lastPresentedFrameIndex, nsToMs(intervalNs));
+			}
 
 			if (m_refreshNs != 0 && m_presentInterval != 0)
 			{
+				const u64 expected  = expectedRefreshes();
 				const u64 refreshes = (intervalNs + m_refreshNs / 2) / m_refreshNs;
-				if (refreshes > m_presentInterval)
+				if (refreshes > expected)
 				{
-					m_missedRefreshes += refreshes - m_presentInterval;
+					++m_missedPresents;
 				}
 			}
 		}
 
-		m_lastPresentedId = report.presentId;
-		m_lastPresentedNs = report.presentedNs;
+		m_lastPresentedId         = report.presentId;
+		m_lastPresentedNs         = report.presentedNs;
+		m_lastPresentedFrameIndex = start.frameIndex;
+		m_lastPresentedFrameKnown = knownStart;
 
-		const PresentStart& start = m_presentStarts[report.presentId % PresentStartCount];
-		if (start.presentId == report.presentId && report.presentedNs > start.frameStartNs)
+		if (knownStart && report.presentedNs > start.frameStartNs)
 		{
-			m_frameGraph.addSample(m_presentLatencySeries, nsToMs(report.presentedNs - start.frameStartNs));
+			m_frameGraph.setSample(m_inputLatencySeries, start.frameIndex, nsToMs(report.presentedNs - start.frameStartNs));
 		}
 	}
 
@@ -221,10 +456,10 @@ private:
 			const GfxQueueTime& graphics = frameTimes.graphics;
 			if (graphics.endNs > graphics.beginNs)
 			{
-				m_frameGraph.addSample(m_gpuTimeSeries, nsToMs(graphics.endNs - graphics.beginNs));
+				m_frameGraph.setSample(m_gpuTimeSeries, frameTimes.frame, nsToMs(graphics.endNs - graphics.beginNs));
 			}
 
-			m_frameGraph.addSample(m_gpuBusySeries, nsToMs(graphics.busyNs));
+			m_frameGraph.setSample(m_gpuBusySeries, frameTimes.frame, nsToMs(graphics.busyNs));
 		}
 	}
 
@@ -240,14 +475,32 @@ private:
 			snprintf(refresh, sizeof(refresh), "unknown");
 		}
 
-		char vsync[32];
-		if (m_presentInterval != 0)
+		char budget[32];
+		snprintf(budget, sizeof(budget), "%.1f ms", nsToMs(m_pacer.budgetNs()));
+
+		char target[32];
+		if (m_targetIntervalNs == 0 && m_presentInterval != 0 && m_refreshNs != 0)
 		{
-			snprintf(vsync, sizeof(vsync), "interval %u", m_presentInterval);
+			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(m_refreshNs));
+		}
+		else if (m_targetIntervalNs == 0)
+		{
+			snprintf(target, sizeof(target), "unlimited");
 		}
 		else
 		{
-			snprintf(vsync, sizeof(vsync), "off");
+			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(m_targetIntervalNs));
+		}
+
+		char display[32];
+		if (m_presentInterval != 0 && m_refreshNs != 0)
+		{
+			const u64 intervalNs = m_targetIntervalNs != 0 ? m_pacer.refreshesPerFrame(m_targetIntervalNs) * m_refreshNs : m_refreshNs;
+			snprintf(display, sizeof(display), "%.1f fps", 1e9 / double(intervalNs));
+		}
+		else
+		{
+			snprintf(display, sizeof(display), "unknown");
 		}
 
 		char thermal[32];
@@ -260,25 +513,53 @@ private:
 			snprintf(thermal, sizeof(thermal), "unknown");
 		}
 
-		char str[512];
-		snprintf(str, sizeof(str),
-		    "Refresh: %s\n"
-		    "Vsync: %s\n"
-		    "Present timing: %s\n"
-		    "Missed refreshes: %llu\n"
-		    "Thermal state: %s",
-		    refresh, vsync, presentStageName(Gfx_GetCapability().presentTimingStage), m_missedRefreshes, thermal);
-		m_font->draw(m_prim, pos, str);
+		const float lineHeight = m_font->measure("0").y;
+		const float keyX       = pos.x + m_font->measure("Present mode: FIFO relaxed").x + 12.0f;
+
+		char missed[32];
+		snprintf(missed, sizeof(missed), "%llu", m_missedPresents);
+
+		auto drawLine = [&](const char* key, const char* label, const char* value)
+		{
+			const Vec2 labelEnd = m_font->draw(m_prim, pos, label, LabelColor);
+			drawValue(m_font, m_prim, Vec2(labelEnd.x, pos.y), value);
+
+			if (key)
+			{
+				m_font->draw(m_prim, Vec2(keyX, pos.y), key, KeyColor);
+			}
+
+			pos.y += lineHeight;
+		};
+
+		drawLine("V", "Vsync: ", m_presentInterval != 0 ? "on" : "off");
+		drawLine("M", "Present mode: ", presentModeName(Gfx_GetPresentMode()));
+		drawLine("P", "Frame pacing: ", m_pacing ? "on" : "off");
+		drawLine("Up/Down", "Target rate: ", target);
+		pos.y += lineHeight;
+
+		if (m_pacing && m_presentInterval != 0)
+		{
+			drawLine(nullptr, "Pacing budget: ", budget);
+		}
+
+		drawLine(nullptr, "Display rate: ", display);
+		drawLine(nullptr, "Refresh: ", refresh);
+		drawLine(nullptr, "Present timing: ", presentStageName(Gfx_GetCapability().presentTimingStage));
+		drawLine(nullptr, "Missed presents: ", missed);
+		drawLine(nullptr, "Thermal state: ", thermal);
 	}
 
 	struct PresentStart
 	{
 		u64 presentId    = 0;
 		u64 frameStartNs = 0;
+		u64 frameIndex   = 0;
 	};
 
 	static constexpr float DefaultRefreshMs  = 1000.0f / 60.0f;
-	static constexpr u32   PresentStartCount = 64;
+	static constexpr u32   PresentStartCount  = 64;
+	static constexpr u64   MaxTargetRefreshes = 8;
 
 	u32       m_frameCounter     = 0;
 	u64       m_lastFrameStartNs = 0;
@@ -290,8 +571,8 @@ private:
 	    .unit     = "ms"}};
 
 	u32 m_frameSeries           = 0;
-	u32 m_displayIntervalSeries = 0;
-	u32 m_presentLatencySeries  = 0;
+	u32 m_displayedTimeSeries   = 0;
+	u32 m_inputLatencySeries    = 0;
 	u32 m_displayWaitSeries     = 0;
 	u32 m_gpuTimeSeries         = 0;
 	u32 m_gpuBusySeries         = 0;
@@ -302,9 +583,17 @@ private:
 	u64                m_lastRecordedPresentId = 0;
 	u64                m_lastPresentedId       = 0;
 	u64                m_lastPresentedNs       = 0;
+	u64                m_lastPresentedFrameIndex = 0;
+	bool               m_lastPresentedFrameKnown = false;
 	u64                m_refreshNs             = 0;
-	unsigned long long m_missedRefreshes       = 0;
+	unsigned long long m_missedPresents        = 0;
 	float              m_thermalState          = -1.0f;
+	WindowEventListener m_events;
+	FramePacer          m_pacer;
+	bool                m_pacing          = !g_noPacing;
+	u32                 m_vsyncOnInterval = 1;
+	u64                 m_targetIntervalNs = g_targetRate != 0 ? 1'000'000'000ull / g_targetRate : 0;
+
 	double             m_scrollX               = 0.0;
 	double             m_sampleSpacing         = 0.0;
 };
@@ -324,5 +613,13 @@ int main(int argc, char** argv)
 	cfg.debug = true;
 #endif
 
-	return Example_Main<VSyncApp>(cfg, argc, argv);
+	CommandLine args;
+	args.addSwitch("no-pacing", 0, &g_noPacing, "Start with frame pacing off");
+	args.addU32("target-fps", 0, &g_targetRate, "N", "Target frame rate, 0 for unlimited");
+	args.addChoice("present-mode", 0, &g_presentMode,
+	    {{"fifo", int(GfxPresentMode::Fifo)}, {"fifo-relaxed", int(GfxPresentMode::FifoRelaxed)},
+	        {"mailbox", int(GfxPresentMode::Mailbox)}, {"immediate", int(GfxPresentMode::Immediate)}},
+	    "Present mode");
+
+	return Example_Main<VSyncApp>(cfg, argc, argv, &args);
 }
