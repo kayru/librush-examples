@@ -161,6 +161,8 @@ std::optional<int> ExampleApp::ParseArgs(AppConfig& cfg, int argc, char** argv, 
 
 	u32 vsync = u32(cfg.vsync);
 	args.addU32("vsync", 0, &vsync, "N", "Present interval, 0 disables vsync");
+	bool debug = cfg.debug;
+	args.addSwitch("debug", 0, &debug, "Enable the graphics API validation layer");
 	args.addU32("frames", 0, &g_runSettings.frameLimit, "N", "Exit after N frames");
 	args.addString("screenshot", 0, &g_runSettings.screenshotPath, "PATH",
 	    "Save a screenshot after --frames (default 50) and exit");
@@ -172,6 +174,7 @@ std::optional<int> ExampleApp::ParseArgs(AppConfig& cfg, int argc, char** argv, 
 	}
 
 	cfg.vsync = int(vsync);
+	cfg.debug = debug;
 	g_runSettings.presentInterval = vsync;
 
 	const bool hasFrames = args.isSet("frames");

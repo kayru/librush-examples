@@ -361,8 +361,15 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 	prim->drawLine(Vec2(plotRect.m_min.x, plotRect.m_min.y), Vec2(plotRect.m_min.x, plotRect.m_max.y), AxisColor);
 	prim->drawLine(Vec2(plotRect.m_min.x, plotRect.m_max.y), Vec2(plotRect.m_max.x, plotRect.m_max.y), AxisColor);
 
+	auto isVisible = [&](const ReferenceLine& line) { return line.value >= scaleMin && line.value <= scaleMax; };
+
 	for (const ReferenceLine& line : m_referenceLines)
 	{
+		if (!isVisible(line))
+		{
+			continue;
+		}
+
 		const float y = toY(line.value);
 		prim->drawLine(Vec2(plotRect.m_min.x, y), Vec2(plotRect.m_max.x, y), line.color);
 	}
@@ -401,11 +408,32 @@ Box2 LineGraph::draw(PrimitiveBatch* prim, BitmapFontRenderer* font, const Box2&
 		return plotRect;
 	}
 
+	DynamicArray<float> labelTops;
 	for (const ReferenceLine& line : m_referenceLines)
 	{
+		if (!isVisible(line))
+		{
+			continue;
+		}
+
 		const float y     = toY(line.value);
 		const float textY = y - lineHeight - 1.0f >= plotRect.m_min.y ? y - lineHeight - 1.0f : y + 2.0f;
-		drawText(font, prim, Vec2(plotRect.m_min.x + TextPadding, textY), line.name.c_str(), line.color);
+
+		bool overlaps = false;
+		for (const float top : labelTops)
+		{
+			overlaps = overlaps || fabsf(top - textY) < lineHeight + 1.0f;
+		}
+
+		if (overlaps)
+		{
+			continue;
+		}
+
+		labelTops.push_back(textY);
+		ColorRGBA8 color = line.color;
+		color.a          = 255;
+		drawText(font, prim, Vec2(plotRect.m_min.x + TextPadding, textY), line.name.c_str(), color);
 	}
 
 	if (m_desc.unit[0])

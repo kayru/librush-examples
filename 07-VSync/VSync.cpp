@@ -79,31 +79,28 @@ Vec2 drawValue(BitmapFontRenderer* font, PrimitiveBatch* prim, Vec2 pos, const c
 	return pos;
 }
 
-const u32 TargetRates[] = {240, 144, 120, 90, 60, 50, 48, 40, 30, 24, 20, 15};
+const u32 TargetRateStep = 15;
+const u32 MaxTargetRate  = 240;
 
 u32 fasterRate(u32 rate)
 {
-	u32 result = 0;
-	for (const u32 candidate : TargetRates)
+	if (rate == 0)
 	{
-		if (rate != 0 && candidate > rate)
-		{
-			result = candidate;
-		}
+		return 0;
 	}
-	return result;
+
+	const u32 next = (rate / TargetRateStep + 1) * TargetRateStep;
+	return next <= MaxTargetRate ? next : 0;
 }
 
 u32 slowerRate(u32 rate)
 {
-	for (const u32 candidate : TargetRates)
+	if (rate == 0 || rate > MaxTargetRate)
 	{
-		if (rate == 0 || candidate < rate)
-		{
-			return candidate;
-		}
+		return MaxTargetRate;
 	}
-	return rate;
+
+	return max(TargetRateStep, (rate - 1) / TargetRateStep * TargetRateStep);
 }
 
 const char* presentModeName(GfxPresentMode mode)
@@ -117,13 +114,20 @@ const char* presentModeName(GfxPresentMode mode)
 	}
 }
 
-GfxPresentMode nextPresentMode(GfxPresentMode mode)
+enum class StepDirection
+{
+	Previous,
+	Next,
+};
+
+GfxPresentMode stepPresentMode(GfxPresentMode mode, StepDirection direction)
 {
 	const GfxCapability& caps  = Gfx_GetCapability();
 	const u32            count = u32(GfxPresentMode::count);
 	for (u32 step = 1; step <= count; ++step)
 	{
-		const GfxPresentMode candidate = GfxPresentMode((u32(mode) + step) % count);
+		const u32            offset    = direction == StepDirection::Next ? step : count - step;
+		const GfxPresentMode candidate = GfxPresentMode((u32(mode) + offset) % count);
 		if (caps.supportsPresentMode(candidate))
 		{
 			return candidate;
@@ -173,7 +177,12 @@ public:
 		m_gpuTimeSeries         = m_frameGraph.addSeries("GPU time", ColorRGBA8(200, 220, 80));
 		m_gpuBusySeries         = m_frameGraph.addSeries("GPU busy", ColorRGBA8(64, 160, 255));
 
-		m_refreshLine = m_frameGraph.addReferenceLine(DefaultRefreshMs, ColorRGBA8(64, 192, 64), "60 Hz");
+		for (u64 refreshes = 1; refreshes <= MaxTargetRefreshes; ++refreshes)
+		{
+			const ColorRGBA8 color = refreshes == 1 ? ColorRGBA8(64, 192, 64) : ColorRGBA8(64, 192, 64, 72);
+			m_refreshLines[refreshes - 1] = m_frameGraph.addReferenceLine(0.0f, color, "");
+		}
+		setRefreshLines(u64(DefaultRefreshMs * 1e6));
 	}
 
 	void onUpdate() override
@@ -203,7 +212,7 @@ public:
 
 		const double expectedFrameMs = expectedRefreshes() * (m_refreshNs ? double(m_refreshNs) * 1e-6 : DefaultRefreshMs);
 		const double deltaMs         = double(deltaNs) * 1e-6;
-		if (m_presentInterval != 0 && deltaMs > expectedFrameMs * 1.05)
+		if (m_presentInterval != 0 && deltaMs > expectedFrameMs * 1.5)
 		{
 			Log::message("Long frame time: %f ms", deltaMs);
 		}
@@ -258,6 +267,8 @@ public:
 		const Box2 plotRect = m_frameGraph.draw(m_prim, m_font, graphRect);
 		m_sampleSpacing     = double(plotRect.width()) / double(m_frameGraph.sampleCount() - 1);
 
+		drawCursorBox(m_window->getMouseState().pos);
+
 		m_prim->end2D();
 
 		Gfx_EndPass(ctx);
@@ -287,11 +298,14 @@ private:
 
 				m_presentInterval = m_presentInterval != 0 ? 0 : m_vsyncOnInterval;
 				Gfx_SetPresentInterval(m_presentInterval);
+				snapTargetToRefresh();
 				m_pacer.reset();
 				break;
-			case Key_M:
+			case Key_Left:
+			case Key_Right:
 			{
-				const GfxPresentMode mode = nextPresentMode(Gfx_GetPresentMode());
+				const StepDirection  direction = e.code == Key_Right ? StepDirection::Next : StepDirection::Previous;
+				const GfxPresentMode mode      = stepPresentMode(Gfx_GetPresentMode(), direction);
 				if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetIntervalNs == 0)
 				{
 					m_targetIntervalNs = m_refreshNs;
@@ -299,6 +313,7 @@ private:
 
 				Gfx_SetPresentMode(mode);
 				m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
+				snapTargetToRefresh();
 				m_pacer.reset();
 				break;
 			}
@@ -318,6 +333,18 @@ private:
 	u64 targetIntervalNs() const
 	{
 		return m_targetIntervalNs;
+	}
+
+	void snapTargetToRefresh()
+	{
+		if (m_presentInterval == 0 || m_refreshNs == 0 || m_targetIntervalNs == 0)
+		{
+			return;
+		}
+
+		const double refreshes = double(m_targetIntervalNs) / double(m_refreshNs);
+		const u64    nearest   = clamp<u64>(u64(refreshes + 0.5), 1, MaxTargetRefreshes);
+		m_targetIntervalNs     = nearest * m_refreshNs;
 	}
 
 	void stepTargetRate(bool faster)
@@ -381,9 +408,18 @@ private:
 		m_refreshNs = refreshNs;
 		m_pacer.setRefresh(refreshNs);
 
-		char name[32];
-		snprintf(name, sizeof(name), "%.0f Hz", 1e9 / double(refreshNs));
-		m_frameGraph.setReferenceLine(m_refreshLine, nsToMs(refreshNs), name);
+		setRefreshLines(refreshNs);
+	}
+
+	void setRefreshLines(u64 refreshNs)
+	{
+		for (u64 refreshes = 1; refreshes <= MaxTargetRefreshes; ++refreshes)
+		{
+			const u64 intervalNs = refreshes * refreshNs;
+			char      name[32];
+			snprintf(name, sizeof(name), "%.3g ms (%.0f Hz)", nsToMs(intervalNs), 1e9 / double(intervalNs));
+			m_frameGraph.setReferenceLine(m_refreshLines[refreshes - 1], nsToMs(intervalNs), name);
+		}
 	}
 
 	void readPresentTimings()
@@ -463,6 +499,20 @@ private:
 		}
 	}
 
+	void drawCursorBox(Vec2 pos)
+	{
+		const ColorRGBA8 color(255, 255, 255, 96);
+		const float      halfSize = 16.0f;
+		const Vec2       center(floorf(pos.x) + 0.5f, floorf(pos.y) + 0.5f);
+		const Vec2       a = center - Vec2(halfSize);
+		const Vec2       b = center + Vec2(halfSize);
+
+		m_prim->drawLine(Vec2(a.x, a.y), Vec2(b.x, a.y), color);
+		m_prim->drawLine(Vec2(b.x, a.y), Vec2(b.x, b.y), color);
+		m_prim->drawLine(Vec2(b.x, b.y), Vec2(a.x, b.y), color);
+		m_prim->drawLine(Vec2(a.x, b.y), Vec2(a.x, a.y), color);
+	}
+
 	void drawStatusText(Vec2 pos)
 	{
 		char refresh[64];
@@ -533,7 +583,7 @@ private:
 		};
 
 		drawLine("V", "Vsync: ", m_presentInterval != 0 ? "on" : "off");
-		drawLine("M", "Present mode: ", presentModeName(Gfx_GetPresentMode()));
+		drawLine("Left/Right", "Present mode: ", presentModeName(Gfx_GetPresentMode()));
 		drawLine("P", "Frame pacing: ", m_pacing ? "on" : "off");
 		drawLine("Up/Down", "Target rate: ", target);
 		pos.y += lineHeight;
@@ -576,7 +626,7 @@ private:
 	u32 m_displayWaitSeries     = 0;
 	u32 m_gpuTimeSeries         = 0;
 	u32 m_gpuBusySeries         = 0;
-	u32 m_refreshLine           = 0;
+	u32 m_refreshLines[MaxTargetRefreshes] = {};
 
 	PresentStart       m_presentStarts[PresentStartCount];
 	u64                m_previousFrameStartNs  = 0;
