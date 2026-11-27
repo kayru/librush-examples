@@ -27,6 +27,7 @@ namespace
 	{
 		u32 frameLimit = 0;
 		u32 maxScreenshotDim = 0;
+		u32 presentInterval = 1;
 		bool exitAfterFrames = false;
 		bool screenshotRequested = false;
 		std::string screenshotPath;
@@ -102,6 +103,7 @@ ExampleApp::ExampleApp() : m_window(Platform_GetWindow())
 	m_screenshotPath = g_runSettings.screenshotPath;
 	m_screenshotAppName = sanitizeFilename(g_runSettings.appName, "Screenshot");
 	m_maxScreenshotDim = g_runSettings.maxScreenshotDim;
+	m_presentInterval = g_runSettings.presentInterval;
 
 	// Sampler states
 
@@ -170,6 +172,7 @@ std::optional<int> ExampleApp::ParseArgs(AppConfig& cfg, int argc, char** argv, 
 	}
 
 	cfg.vsync = int(vsync);
+	g_runSettings.presentInterval = vsync;
 
 	const bool hasFrames = args.isSet("frames");
 	const bool hasScreenshot = args.isSet("screenshot");

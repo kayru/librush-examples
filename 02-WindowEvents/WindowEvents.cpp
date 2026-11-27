@@ -33,12 +33,10 @@ public:
 				break;
 			case WindowEventType_Char: printf("WindowEventType_Char: character=%d\n", e.character); break;
 			case WindowEventType_MouseDown:
-				printf("WindowEventType_MouseDown: button=%d pos.x=%.2f pos.y=%.2f doubleclick=%d\n", e.button, e.pos.x,
-				    e.pos.y, e.doubleClick);
+				printf("WindowEventType_MouseDown: button=%d pos.x=%.2f pos.y=%.2f\n", e.button, e.pos.x, e.pos.y);
 				break;
 			case WindowEventType_MouseUp:
-				printf("WindowEventType_MouseUp: button=%d pos.x=%.2f pos.y=%.2f doubleclick=%d\n", e.button, e.pos.x,
-				    e.pos.y, e.doubleClick);
+				printf("WindowEventType_MouseUp: button=%d pos.x=%.2f pos.y=%.2f\n", e.button, e.pos.x, e.pos.y);
 				break;
 			case WindowEventType_MouseMove:
 				printf("WindowEventType_MouseMove: pos.x=%.2f pos.y=%.2f\n", e.pos.x, e.pos.y);

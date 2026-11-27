@@ -92,7 +92,7 @@ set(RUSH_EXAMPLE_TARGETS
 	04-Shaders
 	05-Compute
 	06-Instancing
-	07-VSyncTest
+	07-VSync
 	08-ModelViewer
 	09-ImGui
 	10-MSAA

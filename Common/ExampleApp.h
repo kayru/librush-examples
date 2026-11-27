@@ -53,6 +53,7 @@ protected:
 	BitmapFontRenderer* m_font = nullptr;
 	u32 m_frameIndex = 0;
 	u32 m_frameLimit = 0;
+	u32 m_presentInterval = 1;
 	u32 m_maxScreenshotDim = 0;
 	bool m_exitAfterFrames = false;
 	bool m_screenshotRequested = false;

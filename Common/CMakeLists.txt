@@ -5,6 +5,8 @@ set(COMMON_SRC
 	CommandLine.cpp
 	GpuTimingStats.h
 	GpuTimingStats.cpp
+	LineGraph.h
+	LineGraph.cpp
 	Reflect.h
 	Model.h
 	Model.cpp
