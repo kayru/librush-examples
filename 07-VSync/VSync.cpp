@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <utility>
+
 namespace
 {
 
@@ -185,10 +187,13 @@ public:
 		setRefreshLines(u64(DefaultRefreshMs * 1e6));
 	}
 
+	void resume() override { m_resumed = true; }
+
 	void onUpdate() override
 	{
 		const u64 frameStartNs = Timer::nowNs();
-		const u64 deltaNs      = frameStartNs - m_lastFrameStartNs;
+		const u64  deltaNs     = frameStartNs - m_lastFrameStartNs;
+		const bool resumed     = std::exchange(m_resumed, false);
 		m_lastFrameStartNs     = frameStartNs;
 
 		const u64 frameIndex = Gfx_GetFrameIndex();
@@ -204,7 +209,7 @@ public:
 		readPresentTimings();
 		readGpuTimings();
 
-		if (frameIndex != 0)
+		if (frameIndex != 0 && !resumed)
 		{
 			m_frameGraph.setSample(m_frameSeries, frameIndex - 1, nsToMs(deltaNs));
 			m_frameGraph.setSample(m_displayWaitSeries, frameIndex - 1, nsToMs(displayWaitNs));
@@ -212,7 +217,7 @@ public:
 
 		const double expectedFrameMs = expectedRefreshes() * (m_refreshNs ? double(m_refreshNs) * 1e-6 : DefaultRefreshMs);
 		const double deltaMs         = double(deltaNs) * 1e-6;
-		if (m_presentInterval != 0 && deltaMs > expectedFrameMs * 1.5)
+		if (m_presentInterval != 0 && !resumed && deltaMs > expectedFrameMs * 1.5)
 		{
 			Log::message("Long frame time: %f ms", deltaMs);
 		}
@@ -613,6 +618,7 @@ private:
 
 	u32       m_frameCounter     = 0;
 	u64       m_lastFrameStartNs = 0;
+	bool      m_resumed          = false;
 	LineGraph m_frameGraph{LineGraphDesc{
 	    .scale    = LineGraphScale::Log,
 	    .minScale = 2.0f * DefaultRefreshMs,
