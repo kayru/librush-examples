@@ -150,6 +150,11 @@ const char* presentStageName(GfxPresentStage stage)
 	}
 }
 
+double wrapPositive(double value, double period)
+{
+	return value - floor(value / period) * period;
+}
+
 float nsToMs(u64 ns)
 {
 	return float(double(ns) * 1e-6);
@@ -203,7 +208,7 @@ public:
 		const u64 displayWaitNs = Gfx_Stats().displayWaitNs;
 		Gfx_ResetStats();
 
-		handleKeys();
+		handleEvents();
 
 		recordPresentStart(frameStartNs, frameIndex);
 		updateDisplayTiming();
@@ -237,26 +242,32 @@ public:
 		m_prim->begin2D(window->getSize());
 
 		const Vec2   windowSize = window->getSizeFloat();
-		m_scrollX += m_sampleSpacing;
+		const double scrollX    = (m_dragging ? 0.0 : m_sampleSpacing) - double(m_dragDelta.x);
+		const double scrollY    = -double(m_dragDelta.y);
+		m_dragDelta             = Vec2(0.0f);
+		m_scrollX += scrollX;
+		m_scrollY += scrollY;
 
 		const float checkerSize    = 64.0f;
-		const float checkerOffset  = float(fmod(m_scrollX, 2.0 * checkerSize));
+		const float checkerOffsetX = float(wrapPositive(m_scrollX, 2.0 * checkerSize));
+		const float checkerOffsetY = float(wrapPositive(m_scrollY, 2.0 * checkerSize));
 		const u32   checkerColumns = u32(windowSize.x / checkerSize) + 3;
-		const u32   checkerRows    = u32(windowSize.y / checkerSize) + 1;
+		const u32   checkerRows    = u32(windowSize.y / checkerSize) + 3;
 		for (u32 row = 0; row < checkerRows; ++row)
 		{
 			for (u32 column = row & 1; column < checkerColumns; column += 2)
 			{
-				const float x = float(column) * checkerSize - checkerOffset;
-				const float y = float(row) * checkerSize;
+				const float x = float(column) * checkerSize - checkerOffsetX;
+				const float y = float(row) * checkerSize - checkerOffsetY;
 				m_prim->drawRect(Box2(x, y, x + checkerSize, y + checkerSize), ColorRGBA8(18, 30, 42));
 			}
 		}
 
-		m_barX = min(m_barX - m_sampleSpacing, double(windowSize.x));
-		if (m_barX <= 0.0)
+		if (windowSize.x > 0.0f)
 		{
-			m_barX += windowSize.x;
+			const double width = windowSize.x;
+			m_barX             = min(m_barX, width) - scrollX;
+			m_barX             = width - wrapPositive(width - m_barX, width);
 		}
 
 		const float posX = float(m_barX);
@@ -291,55 +302,80 @@ public:
 	}
 
 private:
-	void handleKeys()
+	void handleEvents()
 	{
 		for (const WindowEvent& e : m_events)
 		{
-			if (e.type != WindowEventType_KeyDown)
+			switch (e.type)
 			{
-				continue;
-			}
-
-			switch (e.code)
-			{
-			case Key_V:
-				if (m_presentInterval != 0 && m_targetIntervalNs == 0)
+			case WindowEventType_MouseDown:
+				if (e.button == 0)
 				{
-					m_targetIntervalNs = m_refreshNs;
+					m_dragging = true;
+					m_dragPos  = e.pos;
 				}
-
-				m_presentInterval = m_presentInterval != 0 ? 0 : m_vsyncOnInterval;
-				Gfx_SetPresentInterval(m_presentInterval);
-				snapTargetToRefresh();
-				m_pacer.reset();
 				break;
-			case Key_Left:
-			case Key_Right:
-			{
-				const StepDirection  direction = e.code == Key_Right ? StepDirection::Next : StepDirection::Previous;
-				const GfxPresentMode mode      = stepPresentMode(Gfx_GetPresentMode(), direction);
-				if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetIntervalNs == 0)
+			case WindowEventType_MouseMove:
+				if (m_dragging)
 				{
-					m_targetIntervalNs = m_refreshNs;
+					m_dragDelta += e.pos - m_dragPos;
+					m_dragPos = e.pos;
 				}
-
-				Gfx_SetPresentMode(mode);
-				m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
-				snapTargetToRefresh();
-				m_pacer.reset();
 				break;
-			}
-			case Key_P:
-				m_pacing = !m_pacing;
-				m_pacer.reset();
+			case WindowEventType_MouseUp:
+				if (e.button == 0 && m_dragging)
+				{
+					m_dragDelta += e.pos - m_dragPos;
+					m_dragging = false;
+				}
 				break;
-			case Key_Up: stepTargetRate(true); break;
-			case Key_Down: stepTargetRate(false); break;
+			case WindowEventType_KeyDown: handleKey(e.code); break;
 			default: break;
 			}
 		}
 
 		m_events.clear();
+	}
+
+	void handleKey(Key code)
+	{
+		switch (code)
+		{
+		case Key_V:
+			if (m_presentInterval != 0 && m_targetIntervalNs == 0)
+			{
+				m_targetIntervalNs = m_refreshNs;
+			}
+
+			m_presentInterval = m_presentInterval != 0 ? 0 : m_vsyncOnInterval;
+			Gfx_SetPresentInterval(m_presentInterval);
+			snapTargetToRefresh();
+			m_pacer.reset();
+			break;
+		case Key_Left:
+		case Key_Right:
+		{
+			const StepDirection  direction = code == Key_Right ? StepDirection::Next : StepDirection::Previous;
+			const GfxPresentMode mode      = stepPresentMode(Gfx_GetPresentMode(), direction);
+			if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetIntervalNs == 0)
+			{
+				m_targetIntervalNs = m_refreshNs;
+			}
+
+			Gfx_SetPresentMode(mode);
+			m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
+			snapTargetToRefresh();
+			m_pacer.reset();
+			break;
+		}
+		case Key_P:
+			m_pacing = !m_pacing;
+			m_pacer.reset();
+			break;
+		case Key_Up: stepTargetRate(true); break;
+		case Key_Down: stepTargetRate(false); break;
+		default: break;
+		}
 	}
 
 	u64 targetIntervalNs() const
@@ -598,6 +634,7 @@ private:
 		drawLine("Left/Right", "Present mode: ", presentModeName(Gfx_GetPresentMode()));
 		drawLine("P", "Frame pacing: ", m_pacing ? "on" : "off");
 		drawLine("Up/Down", "Target rate: ", target);
+		drawLine("Left mouse drag", "Grid: ", m_dragging ? "dragging" : "scrolling");
 		pos.y += lineHeight;
 
 		if (m_pacing && m_presentInterval != 0)
@@ -658,6 +695,10 @@ private:
 	u64                 m_targetIntervalNs = g_targetRate != 0 ? 1'000'000'000ull / g_targetRate : 0;
 
 	double             m_scrollX               = 0.0;
+	double             m_scrollY               = 0.0;
+	bool               m_dragging              = false;
+	Vec2               m_dragPos               = Vec2(0.0f);
+	Vec2               m_dragDelta             = Vec2(0.0f);
 	double             m_sampleSpacing         = 0.0;
 	double             m_barX                  = 0.0;
 };
