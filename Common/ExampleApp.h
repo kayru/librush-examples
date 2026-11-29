@@ -4,6 +4,8 @@
 #include <Rush/GfxDevice.h>
 #include <Rush/Platform.h>
 
+#include "FramePacer.h"
+
 #include <optional>
 #include <string>
 
@@ -38,6 +40,7 @@ public:
 
 protected:
 	virtual void onUpdate() = 0;
+	virtual void onPresentTiming(const GfxPresentTiming&) {}
 	void renderMessage(const char* message);
 	void renderMessage(const char* message, const ColorRGBA8& color, float scale);
 	struct SamplerStates
@@ -62,7 +65,19 @@ protected:
 	std::string m_screenshotPath;
 	std::string m_screenshotAppName;
 
+	FramePacer m_framePacer;
+	bool       m_framePacing           = true;
+	u64        m_targetFrameIntervalNs = 0;
+
+	u64 refreshNs() const { return m_refreshNs; }
+
 private:
+	void updateDisplayTiming();
+	void readPresentTimings();
+	void scheduleNextFrame();
+
+	u64 m_refreshNs = 0;
+
 	void requestScreenshot();
 	void writeScreenshot(const ColorRGBA8* pixels, Tuple2u size);
 	static void onScreenshot(const ColorRGBA8* pixels, Tuple2u size, void* userData);

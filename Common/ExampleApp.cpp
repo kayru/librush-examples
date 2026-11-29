@@ -7,6 +7,7 @@
 #include <Rush/GfxPrimitiveBatch.h>
 #include <Rush/UtilFile.h>
 #include <Rush/UtilLog.h>
+#include <Rush/UtilTimer.h>
 #include <Rush/Window.h>
 
 #include <stb_image_resize.h>
@@ -30,6 +31,7 @@ namespace
 		u32 presentInterval = 1;
 		bool exitAfterFrames = false;
 		bool screenshotRequested = false;
+		bool noPacing = false;
 		std::string screenshotPath;
 		std::string appName;
 	};
@@ -104,6 +106,7 @@ ExampleApp::ExampleApp() : m_window(Platform_GetWindow())
 	m_screenshotAppName = sanitizeFilename(g_runSettings.appName, "Screenshot");
 	m_maxScreenshotDim = g_runSettings.maxScreenshotDim;
 	m_presentInterval = g_runSettings.presentInterval;
+	m_framePacing = !g_runSettings.noPacing;
 
 	// Sampler states
 
@@ -163,6 +166,7 @@ std::optional<int> ExampleApp::ParseArgs(AppConfig& cfg, int argc, char** argv, 
 	args.addU32("vsync", 0, &vsync, "N", "Present interval, 0 disables vsync");
 	bool debug = cfg.debug;
 	args.addSwitch("debug", 0, &debug, "Enable the graphics API validation layer");
+	args.addSwitch("no-pacing", 0, &g_runSettings.noPacing, "Start with frame pacing off");
 	args.addU32("frames", 0, &g_runSettings.frameLimit, "N", "Exit after N frames");
 	args.addString("screenshot", 0, &g_runSettings.screenshotPath, "PATH",
 	    "Save a screenshot after --frames (default 50) and exit");
@@ -205,7 +209,12 @@ std::optional<int> ExampleApp::ParseArgs(AppConfig& cfg, int argc, char** argv, 
 
 void ExampleApp::update()
 {
+	updateDisplayTiming();
+
 	onUpdate();
+
+	readPresentTimings();
+	scheduleNextFrame();
 
 	++m_frameIndex;
 
@@ -238,6 +247,51 @@ void ExampleApp::update()
 		{
 			Platform_RequestExit(); // headless: no window to close
 		}
+	}
+}
+
+void ExampleApp::updateDisplayTiming()
+{
+	const u64 refreshNs = Gfx_GetDisplayTiming().refreshNs;
+	if (refreshNs != 0 && refreshNs != m_refreshNs)
+	{
+		m_refreshNs = refreshNs;
+		m_framePacer.setRefresh(refreshNs);
+	}
+}
+
+void ExampleApp::readPresentTimings()
+{
+	GfxPresentTiming reports[64];
+	u32              count = 0;
+	while ((count = Gfx_GetPresentTimings(ArrayView<GfxPresentTiming>(reports))) != 0)
+	{
+		for (u32 i = 0; i < count; ++i)
+		{
+			if (reports[i].presentedNs == 0)
+			{
+				continue;
+			}
+
+			m_framePacer.addPresentTiming(reports[i].presentId, reports[i].presentedNs);
+			onPresentTiming(reports[i]);
+		}
+	}
+}
+
+void ExampleApp::scheduleNextFrame()
+{
+	if (!m_window || (!m_framePacing && m_targetFrameIntervalNs == 0))
+	{
+		return;
+	}
+
+	const bool alignToDisplay = m_framePacing && m_presentInterval != 0;
+	const u64  startNs        = m_framePacer.scheduleNextFrame(
+	    Timer::nowNs(), Gfx_GetLastPresentId() + 1, m_targetFrameIntervalNs, alignToDisplay);
+	if (startNs != 0)
+	{
+		Platform_SetNextFrameStart(startNs);
 	}
 }
 

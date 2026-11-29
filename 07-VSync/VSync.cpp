@@ -7,7 +7,6 @@
 #include <Rush/Window.h>
 
 #include <Common/ExampleApp.h>
-#include <Common/FramePacer.h>
 #include <Common/CommandLine.h>
 #include <Common/LineGraph.h>
 
@@ -20,9 +19,8 @@
 namespace
 {
 
-bool g_noPacing   = false;
-u32  g_targetRate = 0;
-int  g_presentMode = -1;
+u32 g_targetRate  = 0;
+int g_presentMode = -1;
 
 const ColorRGBA8 KeyColor   = ColorRGBA8(255, 210, 90);
 const ColorRGBA8 LabelColor = ColorRGBA8(190, 190, 190);
@@ -167,8 +165,9 @@ class VSyncApp : public ExampleApp
 public:
 	VSyncApp()
 	{
-		m_lastFrameStartNs = Timer::nowNs();
-		m_vsyncOnInterval  = max(1u, m_presentInterval);
+		m_lastFrameStartNs      = Timer::nowNs();
+		m_vsyncOnInterval       = max(1u, m_presentInterval);
+		m_targetFrameIntervalNs = g_targetRate != 0 ? 1'000'000'000ull / g_targetRate : 0;
 		if (g_presentMode >= 0)
 		{
 			const GfxPresentMode mode = GfxPresentMode(g_presentMode);
@@ -211,8 +210,7 @@ public:
 		handleEvents();
 
 		recordPresentStart(frameStartNs, frameIndex);
-		updateDisplayTiming();
-		readPresentTimings();
+		updateRefreshLines();
 		readGpuTimings();
 
 		if (frameIndex != 0 && !resumed)
@@ -221,7 +219,7 @@ public:
 			m_frameGraph.setSample(m_displayWaitSeries, frameIndex - 1, nsToMs(displayWaitNs));
 		}
 
-		const double expectedFrameMs = expectedRefreshes() * (m_refreshNs ? double(m_refreshNs) * 1e-6 : DefaultRefreshMs);
+		const double expectedFrameMs = expectedRefreshes() * (refreshNs() ? double(refreshNs()) * 1e-6 : DefaultRefreshMs);
 		const double deltaMs         = double(deltaNs) * 1e-6;
 		if (m_presentInterval != 0 && !resumed && deltaMs > expectedFrameMs * 1.5)
 		{
@@ -297,8 +295,6 @@ public:
 		Gfx_EndPass(ctx);
 
 		++m_frameCounter;
-
-		scheduleNextFrame();
 	}
 
 private:
@@ -342,35 +338,35 @@ private:
 		switch (code)
 		{
 		case Key_V:
-			if (m_presentInterval != 0 && m_targetIntervalNs == 0)
+			if (m_presentInterval != 0 && m_targetFrameIntervalNs == 0)
 			{
-				m_targetIntervalNs = m_refreshNs;
+				m_targetFrameIntervalNs = refreshNs();
 			}
 
 			m_presentInterval = m_presentInterval != 0 ? 0 : m_vsyncOnInterval;
 			Gfx_SetPresentInterval(m_presentInterval);
 			snapTargetToRefresh();
-			m_pacer.reset();
+			m_framePacer.reset();
 			break;
 		case Key_Left:
 		case Key_Right:
 		{
 			const StepDirection  direction = code == Key_Right ? StepDirection::Next : StepDirection::Previous;
 			const GfxPresentMode mode      = stepPresentMode(Gfx_GetPresentMode(), direction);
-			if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetIntervalNs == 0)
+			if (m_presentInterval != 0 && !Gfx_IsPresentModeSynced(mode) && m_targetFrameIntervalNs == 0)
 			{
-				m_targetIntervalNs = m_refreshNs;
+				m_targetFrameIntervalNs = refreshNs();
 			}
 
 			Gfx_SetPresentMode(mode);
 			m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
 			snapTargetToRefresh();
-			m_pacer.reset();
+			m_framePacer.reset();
 			break;
 		}
 		case Key_P:
-			m_pacing = !m_pacing;
-			m_pacer.reset();
+			m_framePacing = !m_framePacing;
+			m_framePacer.reset();
 			break;
 		case Key_Up: stepTargetRate(true); break;
 		case Key_Down: stepTargetRate(false); break;
@@ -378,59 +374,36 @@ private:
 		}
 	}
 
-	u64 targetIntervalNs() const
-	{
-		return m_targetIntervalNs;
-	}
-
 	void snapTargetToRefresh()
 	{
-		if (m_presentInterval == 0 || m_refreshNs == 0 || m_targetIntervalNs == 0)
+		if (m_presentInterval == 0 || refreshNs() == 0 || m_targetFrameIntervalNs == 0)
 		{
 			return;
 		}
 
-		const double refreshes = double(m_targetIntervalNs) / double(m_refreshNs);
+		const double refreshes = double(m_targetFrameIntervalNs) / double(refreshNs());
 		const u64    nearest   = clamp<u64>(u64(refreshes + 0.5), 1, MaxTargetRefreshes);
-		m_targetIntervalNs     = nearest * m_refreshNs;
+		m_targetFrameIntervalNs = nearest * refreshNs();
 	}
 
 	void stepTargetRate(bool faster)
 	{
-		if (m_presentInterval != 0 && m_refreshNs != 0)
+		if (m_presentInterval != 0 && refreshNs() != 0)
 		{
-			const u64 refreshes = m_targetIntervalNs != 0 ? m_pacer.refreshesPerFrame(m_targetIntervalNs) : 1;
+			const u64 refreshes = m_targetFrameIntervalNs != 0 ? m_framePacer.refreshesPerFrame(m_targetFrameIntervalNs) : 1;
 			const u64 next      = faster ? max<u64>(1, refreshes - 1) : min<u64>(MaxTargetRefreshes, refreshes + 1);
-			m_targetIntervalNs  = next * m_refreshNs;
+			m_targetFrameIntervalNs = next * refreshNs();
 			return;
 		}
 
-		const u32 rate     = m_targetIntervalNs != 0 ? u32(1e9 / double(m_targetIntervalNs) + 0.5) : 0;
+		const u32 rate     = m_targetFrameIntervalNs != 0 ? u32(1e9 / double(m_targetFrameIntervalNs) + 0.5) : 0;
 		const u32 nextRate = faster ? fasterRate(rate) : slowerRate(rate);
-		m_targetIntervalNs = nextRate != 0 ? 1'000'000'000ull / nextRate : 0;
+		m_targetFrameIntervalNs = nextRate != 0 ? 1'000'000'000ull / nextRate : 0;
 	}
 
 	u64 expectedRefreshes() const
 	{
-		const u64 intervalNs = targetIntervalNs();
-		return intervalNs != 0 ? m_pacer.refreshesPerFrame(intervalNs) : m_presentInterval;
-	}
-
-	void scheduleNextFrame()
-	{
-		const u64 intervalNs = targetIntervalNs();
-		if (!m_pacing && intervalNs == 0)
-		{
-			return;
-		}
-
-		const bool alignToDisplay = m_pacing && m_presentInterval != 0;
-		const u64  startNs =
-		    m_pacer.scheduleNextFrame(Timer::nowNs(), Gfx_GetLastPresentId() + 1, intervalNs, alignToDisplay);
-		if (startNs != 0)
-		{
-			Platform_SetNextFrameStart(startNs);
-		}
+		return m_targetFrameIntervalNs != 0 ? m_framePacer.refreshesPerFrame(m_targetFrameIntervalNs) : m_presentInterval;
 	}
 
 	void recordPresentStart(u64 frameStartNs, u64 frameIndex)
@@ -445,18 +418,15 @@ private:
 		m_previousFrameStartNs = frameStartNs;
 	}
 
-	void updateDisplayTiming()
+	void updateRefreshLines()
 	{
-		const u64 refreshNs = Gfx_GetDisplayTiming().refreshNs;
-		if (refreshNs == 0 || refreshNs == m_refreshNs)
+		if (refreshNs() == 0 || refreshNs() == m_refreshLinesNs)
 		{
 			return;
 		}
 
-		m_refreshNs = refreshNs;
-		m_pacer.setRefresh(refreshNs);
-
-		setRefreshLines(refreshNs);
+		m_refreshLinesNs = refreshNs();
+		setRefreshLines(m_refreshLinesNs);
 	}
 
 	void setRefreshLines(u64 refreshNs)
@@ -470,28 +440,8 @@ private:
 		}
 	}
 
-	void readPresentTimings()
+	void onPresentTiming(const GfxPresentTiming& report) override
 	{
-		GfxPresentTiming reports[64];
-		u32              count = 0;
-		while ((count = Gfx_GetPresentTimings(ArrayView<GfxPresentTiming>(reports))) != 0)
-		{
-			for (u32 i = 0; i < count; ++i)
-			{
-				addPresentTiming(reports[i]);
-			}
-		}
-	}
-
-	void addPresentTiming(const GfxPresentTiming& report)
-	{
-		if (report.presentedNs == 0)
-		{
-			return;
-		}
-
-		m_pacer.addPresentTiming(report.presentId, report.presentedNs);
-
 		const PresentStart& start      = m_presentStarts[report.presentId % PresentStartCount];
 		const bool          knownStart = start.presentId == report.presentId;
 
@@ -503,10 +453,10 @@ private:
 				m_frameGraph.setSample(m_displayedTimeSeries, m_lastPresentedFrameIndex, nsToMs(intervalNs));
 			}
 
-			if (m_refreshNs != 0 && m_presentInterval != 0)
+			if (refreshNs() != 0 && m_presentInterval != 0)
 			{
 				const u64 expected  = expectedRefreshes();
-				const u64 refreshes = (intervalNs + m_refreshNs / 2) / m_refreshNs;
+				const u64 refreshes = (intervalNs + refreshNs() / 2) / refreshNs();
 				if (refreshes > expected)
 				{
 					++m_missedPresents;
@@ -564,9 +514,9 @@ private:
 	void drawStatusText(Vec2 pos)
 	{
 		char refresh[64];
-		if (m_refreshNs != 0)
+		if (refreshNs() != 0)
 		{
-			snprintf(refresh, sizeof(refresh), "%.2f Hz (%.3f ms)", 1e9 / double(m_refreshNs), nsToMs(m_refreshNs));
+			snprintf(refresh, sizeof(refresh), "%.2f Hz (%.3f ms)", 1e9 / double(refreshNs()), nsToMs(refreshNs()));
 		}
 		else
 		{
@@ -574,26 +524,26 @@ private:
 		}
 
 		char budget[32];
-		snprintf(budget, sizeof(budget), "%.1f ms", nsToMs(m_pacer.budgetNs()));
+		snprintf(budget, sizeof(budget), "%.1f ms", nsToMs(m_framePacer.budgetNs()));
 
 		char target[32];
-		if (m_targetIntervalNs == 0 && m_presentInterval != 0 && m_refreshNs != 0)
+		if (m_targetFrameIntervalNs == 0 && m_presentInterval != 0 && refreshNs() != 0)
 		{
-			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(m_refreshNs));
+			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(refreshNs()));
 		}
-		else if (m_targetIntervalNs == 0)
+		else if (m_targetFrameIntervalNs == 0)
 		{
 			snprintf(target, sizeof(target), "unlimited");
 		}
 		else
 		{
-			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(m_targetIntervalNs));
+			snprintf(target, sizeof(target), "%.1f fps", 1e9 / double(m_targetFrameIntervalNs));
 		}
 
 		char display[32];
-		if (m_presentInterval != 0 && m_refreshNs != 0)
+		if (m_presentInterval != 0 && refreshNs() != 0)
 		{
-			const u64 intervalNs = m_targetIntervalNs != 0 ? m_pacer.refreshesPerFrame(m_targetIntervalNs) * m_refreshNs : m_refreshNs;
+			const u64 intervalNs = m_targetFrameIntervalNs != 0 ? m_framePacer.refreshesPerFrame(m_targetFrameIntervalNs) * refreshNs() : refreshNs();
 			snprintf(display, sizeof(display), "%.1f fps", 1e9 / double(intervalNs));
 		}
 		else
@@ -632,12 +582,12 @@ private:
 
 		drawLine("V", "Vsync: ", m_presentInterval != 0 ? "on" : "off");
 		drawLine("Left/Right", "Present mode: ", presentModeName(Gfx_GetPresentMode()));
-		drawLine("P", "Frame pacing: ", m_pacing ? "on" : "off");
+		drawLine("P", "Frame pacing: ", m_framePacing ? "on" : "off");
 		drawLine("Up/Down", "Target rate: ", target);
 		drawLine("Left mouse drag", "Grid: ", m_dragging ? "dragging" : "scrolling");
 		pos.y += lineHeight;
 
-		if (m_pacing && m_presentInterval != 0)
+		if (m_framePacing && m_presentInterval != 0)
 		{
 			drawLine(nullptr, "Pacing budget: ", budget);
 		}
@@ -685,14 +635,11 @@ private:
 	u64                m_lastPresentedNs       = 0;
 	u64                m_lastPresentedFrameIndex = 0;
 	bool               m_lastPresentedFrameKnown = false;
-	u64                m_refreshNs             = 0;
+	u64                m_refreshLinesNs        = 0;
 	unsigned long long m_missedPresents        = 0;
 	float              m_thermalState          = -1.0f;
 	WindowEventListener m_events;
-	FramePacer          m_pacer;
-	bool                m_pacing          = !g_noPacing;
 	u32                 m_vsyncOnInterval = 1;
-	u64                 m_targetIntervalNs = g_targetRate != 0 ? 1'000'000'000ull / g_targetRate : 0;
 
 	double             m_scrollX               = 0.0;
 	double             m_scrollY               = 0.0;
@@ -719,7 +666,6 @@ int main(int argc, char** argv)
 #endif
 
 	CommandLine args;
-	args.addSwitch("no-pacing", 0, &g_noPacing, "Start with frame pacing off");
 	args.addU32("target-fps", 0, &g_targetRate, "N", "Target frame rate, 0 for unlimited");
 	args.addChoice("present-mode", 0, &g_presentMode,
 	    {{"fifo", int(GfxPresentMode::Fifo)}, {"fifo-relaxed", int(GfxPresentMode::FifoRelaxed)},
