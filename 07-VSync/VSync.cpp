@@ -171,6 +171,7 @@ public:
 			m_presentInterval = Gfx_IsPresentModeSynced(mode) ? m_vsyncOnInterval : 0;
 		}
 		m_events.setOwner(m_window);
+		m_barX = m_window->getSizeFloat().x;
 
 		m_frameSeries           = m_frameGraph.addSeries("CPU frame", ColorRGBA8(255, 192, 64));
 		m_displayedTimeSeries   = m_frameGraph.addSeries("Displayed time", ColorRGBA8(64, 224, 224));
@@ -252,7 +253,13 @@ public:
 			}
 		}
 
-		const float posX = windowSize.x - float(fmod(m_scrollX, double(windowSize.x)));
+		m_barX = min(m_barX - m_sampleSpacing, double(windowSize.x));
+		if (m_barX <= 0.0)
+		{
+			m_barX += windowSize.x;
+		}
+
+		const float posX = float(m_barX);
 		const float size = max(1.0f, windowSize.x * 0.01f);
 		m_prim->drawRect(Box2(posX - size, 0, posX + size, windowSize.y), ColorRGBA8(128, 128, 255));
 
@@ -652,6 +659,7 @@ private:
 
 	double             m_scrollX               = 0.0;
 	double             m_sampleSpacing         = 0.0;
+	double             m_barX                  = 0.0;
 };
 
 int main(int argc, char** argv)
