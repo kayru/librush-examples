@@ -179,6 +179,16 @@ void interpolateCamera(
 {
 	float t1 = 1.0f - float(pow(pow(positionSmoothing, 60.0f), deltaTime));
 	float t2 = 1.0f - float(pow(pow(rotationSmoothing, 60.0f), deltaTime));
+
+	const float cosLag = (camera.getRight().dot(target.getRight()) + camera.getUp().dot(target.getUp()) +
+	                         camera.getForward().dot(target.getForward()) - 1.0f) * 0.5f;
+	const float lag    = acosf(clamp(cosLag, -1.0f, 1.0f));
+	const float maxLag = Pi * 0.5f;
+	if (lag > maxLag)
+	{
+		t2 = max(t2, 1.0f - maxLag / lag);
+	}
+
 	camera.blendTo(target, t1, t2);
 }
 
