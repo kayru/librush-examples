@@ -726,12 +726,17 @@ void ExamplePathTracer::onUpdate()
 		}
 	}
 
-	if (!m_showUI || (!ImGui::GetIO().WantCaptureKeyboard && !ImGui::GetIO().WantCaptureMouse))
+	const bool cameraTakesInput = !m_showUI || (!ImGui::GetIO().WantCaptureKeyboard && !ImGui::GetIO().WantCaptureMouse);
+	if (cameraTakesInput)
 	{
 		m_cameraMan->update(&m_camera, dt, m_window->getKeyboardState(), m_window->getMouseState());
 	}
 
-	if (!isDesktop())
+	if (isDesktop())
+	{
+		m_window->setMouseLock(cameraTakesInput && m_window->getMouseState().buttons[0]);
+	}
+	else
 	{
 		m_virtualGamepad.updateFlyCamera(m_window, m_camera, dt, m_cameraMan->getMoveSpeed());
 	}
@@ -2041,7 +2046,7 @@ void ExamplePathTracer::focusOnCursor()
 	}
 
 	const Vec2 windowSize = m_window->getSizeFloat();
-	if (windowSize.x <= 0.0f || windowSize.y <= 0.0f)
+	if (windowSize.x <= 0.0f || windowSize.y <= 0.0f || m_window->isMouseLocked())
 	{
 		return;
 	}

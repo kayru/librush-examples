@@ -207,7 +207,11 @@ void ExampleModelViewer::onUpdate()
 
 	m_cameraMan->update(&m_camera, dt, m_window->getKeyboardState(), m_window->getMouseState());
 
-	if (!isDesktop())
+	if (isDesktop())
+	{
+		m_window->setMouseLock(m_window->getMouseState().buttons[0]);
+	}
+	else
 	{
 		m_virtualGamepad.updateFlyCamera(m_window, m_camera, dt, m_cameraMan->getMoveSpeed());
 	}

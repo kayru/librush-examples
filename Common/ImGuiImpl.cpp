@@ -6,6 +6,7 @@
 #include <Rush/MathCommon.h>
 
 #include <imgui.h>
+#include <float.h>
 #include <stdio.h>
 
 namespace Rush
@@ -17,6 +18,18 @@ PrimitiveBatch* s_prim = nullptr;
 GfxContext* s_context = nullptr;
 Window* s_window = nullptr;
 ImGuiContext* s_guiContext = nullptr;
+
+void addMousePos(ImGuiIO& io, Vec2 pos)
+{
+	if (s_window->isMouseLocked())
+	{
+		io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+	}
+	else
+	{
+		io.AddMousePosEvent(pos.x, pos.y);
+	}
+}
 
 static GfxTexture imTextureIdToGfxTexture(ImTextureID id)
 {
@@ -143,7 +156,7 @@ public:
 			return io.WantCaptureMouse;
 
 		case WindowEventType_MouseMove:
-			io.AddMousePosEvent(e.pos.x, e.pos.y);
+			addMousePos(io, e.pos);
 			return io.WantCaptureMouse;
 
 		case WindowEventType_Scroll:
@@ -255,7 +268,7 @@ void ImGuiImpl_Update(float dt)
 	ImGuiIO& io = ImGui::GetIO();
 	io.DeltaTime = dt;
 
-	io.AddMousePosEvent(s_window->getMouseState().pos.x, s_window->getMouseState().pos.y);
+	addMousePos(io, s_window->getMouseState().pos);
 
 	io.AddMouseButtonEvent(0, s_window->getMouseState().buttons[0]);
 	io.AddMouseButtonEvent(1, s_window->getMouseState().buttons[1]);
