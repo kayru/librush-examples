@@ -199,15 +199,9 @@ Camera makeFramedCamera(const Box3& bounds, float aspect, float fov, float nearC
 	return camera;
 }
 
-bool loadImageWithMips(const char* filename, GfxFormat format, GfxTextureDesc& outDesc, std::vector<u8> (&outMips)[16])
+static void buildMips(u8* pixels, int w, int h, const char* name, GfxFormat format, GfxTextureDesc& outDesc,
+    std::vector<u8> (&outMips)[16])
 {
-	int w = 0, h = 0, comp = 0;
-	u8* pixels = stbi_load(filename, &w, &h, &comp, 4);
-	if (!pixels)
-	{
-		return false;
-	}
-
 	u32 mipIndex = 0;
 
 	{
@@ -238,7 +232,7 @@ bool loadImageWithMips(const char* filename, GfxFormat format, GfxTextureDesc& o
 		          outMips[mipIndex].data(), nextMipWidth, nextMipHeight, nextMipWidth * 4, 4);
 		if (!resizeResult)
 		{
-			RUSH_LOG_ERROR("Failed to generate mip %d for '%s'", mipIndex, filename);
+			RUSH_LOG_ERROR("Failed to generate mip %d for '%s'", mipIndex, name);
 			outMips[mipIndex].clear();
 			break;
 		}
@@ -252,6 +246,32 @@ bool loadImageWithMips(const char* filename, GfxFormat format, GfxTextureDesc& o
 	outDesc.mips = mipIndex;
 
 	free(pixels);
+}
+
+bool loadImageWithMips(const char* filename, GfxFormat format, GfxTextureDesc& outDesc, std::vector<u8> (&outMips)[16])
+{
+	int w = 0, h = 0, comp = 0;
+	u8* pixels = stbi_load(filename, &w, &h, &comp, 4);
+	if (!pixels)
+	{
+		return false;
+	}
+
+	buildMips(pixels, w, h, filename, format, outDesc, outMips);
+	return true;
+}
+
+bool loadImageWithMips(const u8* encoded, size_t size, const char* name, GfxFormat format, GfxTextureDesc& outDesc,
+    std::vector<u8> (&outMips)[16])
+{
+	int w = 0, h = 0, comp = 0;
+	u8* pixels = stbi_load_from_memory(encoded, int(size), &w, &h, &comp, 4);
+	if (!pixels)
+	{
+		return false;
+	}
+
+	buildMips(pixels, w, h, name, format, outDesc, outMips);
 	return true;
 }
 

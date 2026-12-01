@@ -1276,8 +1276,12 @@ void ExamplePathTracer::loadingThreadFunction()
 			RUSH_LOG("Loading texture '%s'", pendingLoad->filename.c_str());
 			m_loadingMutex.unlock();
 
-			const bool loaded = loadImageWithMips(pendingLoad->filename.c_str(), pendingLoad->desc.format,
-			    pendingLoad->desc, pendingLoad->mips);
+			const bool loaded = pendingLoad->encoded.empty()
+			    ? loadImageWithMips(pendingLoad->filename.c_str(), pendingLoad->desc.format, pendingLoad->desc,
+			          pendingLoad->mips)
+			    : loadImageWithMips(pendingLoad->encoded.data(), pendingLoad->encoded.size(),
+			          pendingLoad->filename.c_str(), pendingLoad->desc.format, pendingLoad->desc, pendingLoad->mips);
+			pendingLoad->encoded = {};
 
 			m_loadingMutex.lock();
 			if (loaded)
@@ -1299,10 +1303,10 @@ void ExamplePathTracer::loadingThreadFunction()
 	}
 }
 
-u32 ExamplePathTracer::enqueueLoadTexture(const std::string& filename, GfxFormat format)
+u32 ExamplePathTracer::enqueueLoadTexture(const std::string& name, GfxFormat format, std::vector<u8> encoded)
 {
 	// Key includes the format: the same file may be requested as both sRGB and Unorm.
-	const std::string cacheKey = filename + "#" + std::to_string(u32(format));
+	const std::string cacheKey = name + "#" + std::to_string(u32(format));
 	auto it = m_textures.find(cacheKey);
 
 	if (it == m_textures.end())
@@ -1310,7 +1314,8 @@ u32 ExamplePathTracer::enqueueLoadTexture(const std::string& filename, GfxFormat
 		TextureData* textureData = new TextureData;
 
 		textureData->desc.format = format;
-		textureData->filename    = filename;
+		textureData->filename    = name;
+		textureData->encoded     = std::move(encoded);
 		textureData->descriptorIndex = u32(m_textureDescriptors.size());
 		m_textureDescriptors.push_back(InvalidResourceHandle());
 
@@ -1331,11 +1336,27 @@ u32 ExamplePathTracer::enqueueLoadTexture(const std::string& filename, GfxFormat
 
 }
 
-template <typename T>
-const T* getDataPtr(const cgltf_accessor* attr)
+static std::string decodeUri(const char* uri)
 {
-	const char* buffer = (const char*)(attr->buffer_view->buffer->data);
-	return reinterpret_cast<const T*>(&buffer[attr->offset + attr->buffer_view->offset]);
+	const auto hex = [](char c) -> int {
+		return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+	};
+	std::string result;
+	for (const char* p = uri; *p; ++p)
+	{
+		const int high = p[0] == '%' && p[1] ? hex(p[1]) : -1;
+		const int low = high >= 0 && p[2] ? hex(p[2]) : -1;
+		if (low >= 0)
+		{
+			result.push_back(char(high * 16 + low));
+			p += 2;
+		}
+		else
+		{
+			result.push_back(*p);
+		}
+	}
+	return result;
 }
 
 inline Vec3 mulPosition(Vec3 v, float transform[16])
@@ -1395,7 +1416,60 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 		return false;
 	}
 
+	for (cgltf_size i = 0; i < data->extensions_required_count; ++i)
+	{
+		RUSH_LOG_ERROR("GLTF requires unsupported extension '%s'", data->extensions_required[i]);
+	}
+	if (data->extensions_required_count)
+	{
+		cgltf_free(data);
+		return false;
+	}
+
 	RUSH_LOG("Converting mesh from GLTF");
+
+	const auto loadTexture = [&](const cgltf_texture_view& view, GfxFormat format, u32 fallback) -> u32 {
+		const cgltf_image* image = view.texture ? view.texture->image : nullptr;
+		if (!image)
+		{
+			return fallback;
+		}
+
+		const std::string name = std::string(filename) + "#image" + std::to_string(image - data->images);
+		if (image->buffer_view)
+		{
+			const u8* bytes = static_cast<const u8*>(image->buffer_view->buffer->data) + image->buffer_view->offset;
+			return enqueueLoadTexture(name, format, std::vector<u8>(bytes, bytes + image->buffer_view->size));
+		}
+
+		if (!image->uri)
+		{
+			return fallback;
+		}
+
+		const char* base64 = strncmp(image->uri, "data:", 5) == 0 ? strstr(image->uri, ";base64,") : nullptr;
+		if (base64)
+		{
+			base64 += strlen(";base64,");
+			const size_t length = strlen(base64);
+			const size_t padding = (length > 0 && base64[length - 1] == '=') + (length > 1 && base64[length - 2] == '=');
+			const size_t size = length / 4 * 3 - padding;
+			void* decoded = nullptr;
+			if (cgltf_load_buffer_base64(&options, size, base64, &decoded) != cgltf_result_success)
+			{
+				RUSH_LOG_ERROR("Failed to decode embedded image %d", int(image - data->images));
+				return fallback;
+			}
+			const u8* bytes = static_cast<const u8*>(decoded);
+			const u32 id = enqueueLoadTexture(name, format, std::vector<u8>(bytes, bytes + size));
+			free(decoded);
+			return id;
+		}
+
+		std::string path = directory + decodeUri(image->uri);
+		fixDirectorySeparatorsInplace(path);
+		return enqueueLoadTexture(path, format);
+	};
 
 	std::unordered_map<const void*, u32> materialMap;
 
@@ -1446,25 +1520,10 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 			constants.metallicFactor = inMaterial.pbr_metallic_roughness.metallic_factor;
 			constants.roughnessFactor = inMaterial.pbr_metallic_roughness.roughness_factor;
 
-			if (auto texture = inMaterial.pbr_metallic_roughness.base_color_texture.texture)
-			{
-				if (texture->image && texture->image->uri)
-				{
-					std::string filename = directory + std::string(texture->image->uri);
-					fixDirectorySeparatorsInplace(filename);
-					constants.albedoTextureId = enqueueLoadTexture(filename, GfxFormat::GfxFormat_RGBA8_sRGB);
-				}
-			}
-
-			if (auto texture = inMaterial.pbr_metallic_roughness.metallic_roughness_texture.texture)
-			{
-				if (texture->image && texture->image->uri)
-				{
-					std::string filename = directory + std::string(texture->image->uri);
-					fixDirectorySeparatorsInplace(filename);
-					constants.specularTextureId = enqueueLoadTexture(filename, GfxFormat::GfxFormat_RGBA8_Unorm);
-				}
-			}
+			constants.albedoTextureId = loadTexture(inMaterial.pbr_metallic_roughness.base_color_texture,
+			    GfxFormat_RGBA8_sRGB, constants.albedoTextureId);
+			constants.specularTextureId = loadTexture(inMaterial.pbr_metallic_roughness.metallic_roughness_texture,
+			    GfxFormat_RGBA8_Unorm, constants.specularTextureId);
 		}
 		else if (inMaterial.has_pbr_specular_glossiness)
 		{
@@ -1480,36 +1539,16 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 
 			constants.roughnessFactor = inMaterial.pbr_specular_glossiness.glossiness_factor;
 
-			if (auto texture = inMaterial.pbr_specular_glossiness.diffuse_texture.texture)
-			{
-				if (texture->image && texture->image->uri)
-				{
-					std::string filename = directory + std::string(texture->image->uri);
-					fixDirectorySeparatorsInplace(filename);
-					constants.albedoTextureId = enqueueLoadTexture(filename, GfxFormat::GfxFormat_RGBA8_sRGB);
-				}
-			}
-
-			if (auto texture = inMaterial.pbr_specular_glossiness.specular_glossiness_texture.texture)
-			{
-				if (texture->image && texture->image->uri)
-				{
-					std::string filename = directory + std::string(texture->image->uri);
-					fixDirectorySeparatorsInplace(filename);
-					constants.specularTextureId = enqueueLoadTexture(filename, GfxFormat::GfxFormat_RGBA8_sRGB);
-				}
-			}
+			constants.albedoTextureId = loadTexture(inMaterial.pbr_specular_glossiness.diffuse_texture,
+			    GfxFormat_RGBA8_sRGB, constants.albedoTextureId);
+			constants.specularTextureId = loadTexture(inMaterial.pbr_specular_glossiness.specular_glossiness_texture,
+			    GfxFormat_RGBA8_sRGB, constants.specularTextureId);
 		}
 
-		if (auto texture = inMaterial.normal_texture.texture)
+		constants.normalTextureId = loadTexture(inMaterial.normal_texture, GfxFormat_RGBA8_Unorm, constants.normalTextureId);
+		if (constants.normalTextureId != 0)
 		{
-			if (texture->image && texture->image->uri)
-			{
-				m_haveNormalMaps = true;
-				std::string filename = directory + std::string(texture->image->uri);
-				fixDirectorySeparatorsInplace(filename);
-				constants.normalTextureId = enqueueLoadTexture(filename, GfxFormat::GfxFormat_RGBA8_Unorm);
-			}
+			m_haveNormalMaps = true;
 		}
 
 		materialMap[&inMaterial] = u32(m_materials.size());
@@ -1562,13 +1601,19 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 				}
 			}
 
+			if (prim.type != cgltf_primitive_type_triangles || !apos)
+			{
+				continue;
+			}
+
 			const u32 firstIndex = u32(m_indices.size());
 			const u32 firstVertex = u32(m_vertices.size());
+			const u32 indexCount = u32(aidx ? aidx->count : apos->count);
 
 			MeshSegment seg;
 			seg.material = materialMap[prim.material];
 			seg.indexOffset = firstIndex;
-			seg.indexCount = u32(aidx->count);
+			seg.indexCount = indexCount;
 
 			if (m_materials[seg.material].alphaMode == AlphaMode::Blend)
 			{
@@ -1577,26 +1622,9 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 
 			m_segments.push_back(seg);
 
-			if (!aidx || !apos)
+			for (u32 i = 0; i < indexCount; ++i)
 			{
-				continue;
-			}
-
-			if (aidx->component_type == cgltf_component_type_r_32u)
-			{
-				auto ptr = getDataPtr<u32>(aidx);
-				for (u32 i = 0; i < aidx->count; ++i)
-				{
-					m_indices.push_back(firstVertex + ptr[i]);
-				}
-			}
-			else
-			{
-				auto ptr = getDataPtr<u16>(aidx);
-				for (u32 i = 0; i < aidx->count; ++i)
-				{
-					m_indices.push_back(firstVertex + ptr[i]);
-				}
+				m_indices.push_back(firstVertex + u32(aidx ? cgltf_accessor_read_index(aidx, i) : i));
 			}
 
 			// convert winding due to coordinate system difference
@@ -1606,59 +1634,48 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 				std::swap(m_indices[firstIndex + i * 3 + 1], m_indices[firstIndex + i * 3 + 2]);
 			}
 
-			// positions
-
-			if (apos)
+			for (u32 i = 0; i < apos->count; ++i)
 			{
-				auto ptr = getDataPtr<float>(apos);
-				for (u32 i = 0; i < apos->count; ++i)
-				{
-					Vertex v = {};
-					v.position = mulPosition(Vec3(ptr), transform);
-					v.position.x = -v.position.x;
-					m_vertices.push_back(v);
-					ptr += apos->stride / 4;
-					m_boundingBox.expand(v.position);
-				}
+				float position[3] = {};
+				cgltf_accessor_read_float(apos, i, position, 3);
+				Vertex v = {};
+				v.position = mulPosition(Vec3(position), transform);
+				v.position.x = -v.position.x;
+				m_vertices.push_back(v);
+				m_boundingBox.expand(v.position);
 			}
-
-			// normals
 
 			if (anor && anor->count == apos->count)
 			{
 				m_haveNormals = true;
-				auto ptr = getDataPtr<float>(anor);
 				for (u32 i = 0; i < anor->count; ++i)
 				{
-					m_vertices[firstVertex + i].normal = mulNormal(Vec3(ptr), transform);
+					float normal[3] = {};
+					cgltf_accessor_read_float(anor, i, normal, 3);
+					m_vertices[firstVertex + i].normal = mulNormal(Vec3(normal), transform);
 					m_vertices[firstVertex + i].normal.x = -m_vertices[firstVertex + i].normal.x;
-					ptr += anor->stride / 4;
 				}
 			}
 
-			// tangents
-
-			if (atan && apos && atan->count == apos->count)
+			if (atan && atan->count == apos->count)
 			{
 				m_haveTangents = true;
-				auto ptr     = getDataPtr<float>(atan);
 				for (u32 i = 0; i < atan->count; ++i)
 				{
-					m_vertices[firstVertex + i].tangent = Vec4(ptr);
-					ptr += atan->stride / 4;
+					float tangent[4] = {};
+					cgltf_accessor_read_float(atan, i, tangent, 4);
+					m_vertices[firstVertex + i].tangent = Vec4(tangent);
 				}
 			}
-
-			// texcoords
 
 			if (atex && atex->count == apos->count)
 			{
 				m_haveTexcoords = true;
-				auto ptr = getDataPtr<float>(atex);
 				for (u32 i = 0; i < atex->count; ++i)
 				{
-					m_vertices[firstVertex + i].texcoord = Vec2(ptr);
-					ptr += atex->stride / 4;
+					float texcoord[2] = {};
+					cgltf_accessor_read_float(atex, i, texcoord, 2);
+					m_vertices[firstVertex + i].texcoord = Vec2(texcoord);
 				}
 			}
 
@@ -2131,7 +2148,7 @@ bool ExamplePathTracer::loadModel(const char* filename)
 {
 	RUSH_LOG("Loading model '%s'", filename);
 
-	if (endsWith(filename, ".gltf"))
+	if (endsWith(filename, ".gltf") || endsWith(filename, ".glb"))
 	{
 		return loadModelGLTF(filename);
 	}

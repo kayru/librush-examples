@@ -41,7 +41,7 @@ private:
 	bool loadModelGLTF(const char* filename);
 	void loadSceneData(ProceduralSceneData&& data); // shared neutral-scene -> GPU conversion
 
-	u32 enqueueLoadTexture(const std::string& filename, GfxFormat format);
+	u32 enqueueLoadTexture(const std::string& name, GfxFormat format, std::vector<u8> encoded = {});
 
 	Timer m_timer;
 
@@ -192,6 +192,7 @@ private:
 		std::vector<u8>    mips[16];
 		u32                descriptorIndex;
 		std::string        filename;
+		std::vector<u8>    encoded;
 	};
 
 	std::vector<GfxOwn<GfxTexture>> m_textureDescriptors;

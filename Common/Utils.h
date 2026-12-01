@@ -127,6 +127,8 @@ Camera makeFramedCamera(const Box3& bounds, float aspect, float fov = 1.0f, floa
 
 // Loads an image into a full RGBA8 mip chain. Threadsafe; returns false if the file won't load.
 bool loadImageWithMips(const char* filename, GfxFormat format, GfxTextureDesc& outDesc, std::vector<u8> (&outMips)[16]);
+bool loadImageWithMips(const u8* encoded, size_t size, const char* name, GfxFormat format, GfxTextureDesc& outDesc,
+    std::vector<u8> (&outMips)[16]);
 
 // Per-scene config path next to the executable: "<tag>_config_<hash>.bin", hashed
 // from the model path (resolved against cwd). modelFilename may be null/empty.
