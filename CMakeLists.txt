@@ -82,6 +82,7 @@ set(RUSH_DEFAULT_BUNDLE_ID "com.librush.example.app" CACHE STRING "Bundle ID for
 # Common code
 
 add_subdirectory("Common")
+include(Scripts/Bento.cmake)
 
 # Example apps
 
