@@ -236,6 +236,9 @@ private:
 	GfxOwn<GfxRayTracingPipeline>    m_rtPipeline;
 	GfxOwn<GfxComputePipeline>       m_rayQueryPipeline;    // default fast kernel
 	GfxOwn<GfxComputePipeline>       m_rayQueryDevPipeline; // PT_DEV_FEATURES variant (envmap/area light/debug/RR toggle)
+	bool                             m_bento = false;
+	GfxOwn<GfxDescriptorSet>         m_bentoSet1;
+	GfxOwn<GfxDescriptorSet>         m_bentoSet2;
 	GfxOwn<GfxAccelerationStructure> m_blas;
 	GfxOwn<GfxAccelerationStructure> m_tlas;
 	GfxOwn<GfxBuffer>                m_sbtBuffer;
@@ -335,6 +338,7 @@ private:
 	float outputAspect() const;
 
 	void renderHeadless(GfxContext* ctx);
+	void traceFrame(GfxContext* ctx, const SceneConstants& constants, bool inlineScene, u32 width, u32 height);
 
 	void createGpuScene();
 	void createSobolBuffer();

@@ -43,6 +43,12 @@ enum class TracingArg
 	Pipeline,
 };
 
+enum class ShaderArg
+{
+	Bento,
+	Native,
+};
+
 static struct PathTracerArgs
 {
 	std::string model;
@@ -58,6 +64,7 @@ static struct PathTracerArgs
 	u32         texLod = 0;
 	int         sampler = 0;
 	int         tracing = int(TracingArg::RayQuery);
+	int         shader = int(ShaderArg::Bento);
 
 	bool hasRr = false;
 	bool hasNmBounce = false;
@@ -65,6 +72,24 @@ static struct PathTracerArgs
 	bool hasSampler = false;
 	bool hasTracing = false;
 } g_args;
+
+static GfxDescriptorSetDesc bentoSet1Desc()
+{
+	GfxDescriptorSetDesc desc;
+	desc.textures               = 1;
+	desc.rwImages               = 1;
+	desc.accelerationStructures = 1;
+	desc.stageFlags             = GfxStageFlags::Compute;
+	return desc;
+}
+
+static GfxDescriptorSetDesc bentoSet2Desc()
+{
+	GfxDescriptorSetDesc desc;
+	desc.samplers   = 1;
+	desc.stageFlags = GfxStageFlags::Compute;
+	return desc;
+}
 
 int main(int argc, char** argv)
 {
@@ -97,6 +122,8 @@ int main(int argc, char** argv)
 	args.addChoice("tracing", 0, &g_args.tracing,
 	    {{"rayquery", int(TracingArg::RayQuery)}, {"pipeline", int(TracingArg::Pipeline)}},
 	    "Tracing mode (--out defaults to rayquery)");
+	args.addChoice("shader", 0, &g_args.shader, {{"bento", int(ShaderArg::Bento)}, {"native", int(ShaderArg::Native)}},
+	    "Ray query shader source");
 	args.require("spp", "out");
 	args.require("width", "out");
 	args.require("height", "out");
@@ -142,6 +169,7 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 
 	const GfxCapability& caps = Gfx_GetCapability();
 	const bool rtAvailable = caps.rayTracingPipeline;
+	m_bento = g_args.shader == int(ShaderArg::Bento);
 
 	const u32      whiteTexturePixels[4] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
 	GfxTextureDesc textureDesc           = GfxTextureDesc::make2D(2, 2);
@@ -234,9 +262,50 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 			}
 		}
 
+		if (m_startupError.empty() && caps.rayTracingInline && m_bento)
+		{
+			// Shokado puts buffers in set 0, textures, images and scenes in set 1, samplers in set 2 and
+			// arrays of stored handles in set 3.
+			const auto createBentoPipeline = [&](const char* shaderName, const char* entry) -> GfxOwn<GfxComputePipeline> {
+				GfxShaderSource source = loadShaderFromFile(shaderName);
+				if (source.empty())
+				{
+					return {};
+				}
+				source.entry = entry;
+				GfxOwn<GfxComputeShader> cs = Gfx_CreateComputeShader(source);
+				if (!cs.valid())
+				{
+					return {};
+				}
+				GfxComputePipelineDesc desc;
+				desc.cs = cs.get();
+				desc.workGroupSize = {PT_RAYQUERY_TILE_X, PT_RAYQUERY_TILE_Y, 1};
+				desc.bindings.descriptorSets[0].constantBuffers = 1;
+				desc.bindings.descriptorSets[0].rwBuffers = 7;
+				desc.bindings.descriptorSets[1] = bentoSet1Desc();
+				desc.bindings.descriptorSets[2] = bentoSet2Desc();
+				desc.bindings.descriptorSets[3] = materialDescriptorSetDesc;
+				return Gfx_CreateComputePipeline(desc);
+			};
+
+			m_rayQueryPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.main"), "main");
+			m_rayQueryDevPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.dev"), "dev");
+			if (!m_rayQueryPipeline.valid() || !m_rayQueryDevPipeline.valid())
+			{
+				setError("Failed to create Bento path tracer pipelines.");
+			}
+			else
+			{
+				m_bentoSet2 = Gfx_CreateDescriptorSet(bentoSet2Desc());
+				const GfxSampler samplers[] = {m_samplerStates.anisotropicWrap.get()};
+				Gfx_UpdateDescriptorSet(m_bentoSet2, nullptr, samplers, nullptr, nullptr, nullptr);
+			}
+		}
+
 #if RUSH_RENDER_API != RUSH_RENDER_API_MTL
 		// Inline ray-query path: same shading run from a compute shader. Bindings mirror PT_CONFIG_RAYQUERY.
-		if (m_startupError.empty() && caps.rayTracingInline)
+		if (m_startupError.empty() && caps.rayTracingInline && !m_bento)
 		{
 			const auto createRayQueryPipeline = [&](const char* shaderName) -> GfxOwn<GfxComputePipeline> {
 				GfxOwn<GfxComputeShader> cs = Gfx_CreateComputeShader(loadShaderFromFile(shaderName));
@@ -585,6 +654,7 @@ void ExamplePathTracer::onUpdate()
 			m_settings.m_focusDistance *= ratio;
 			m_cameraScale *= ratio;
 			m_tlas = {}; // rebuild the TLAS instance transform with the new scale
+			m_bentoSet1.reset();
 			renderSettingsChanged = true;
 		}
 		ImGuiExt::SliderFloat("Exposure EV100", &m_settings.m_exposureEV100, -10.0f, 10.0f);
@@ -766,6 +836,7 @@ void ExamplePathTracer::createRayTracingScene(GfxContext* ctx)
 	tlasDesc.type = GfxAccelerationStructureType::TopLevel;
 	tlasDesc.instanceCount = 1;
 	m_tlas = Gfx_CreateAccelerationStructure(tlasDesc);
+	m_bentoSet1.reset();
 
 	if (!m_rtInstanceBuffer.valid())
 	{
@@ -974,6 +1045,7 @@ void ExamplePathTracer::renderHeadless(GfxContext* ctx)
 
 	GfxTextureDesc texDesc = GfxTextureDesc::make2D(size, GfxFormat_RGBA32_Float, GfxUsageFlags::StorageImage_ShaderResource);
 	m_outputImage = Gfx_CreateTexture(texDesc);
+	m_bentoSet1.reset();
 
 	rebuildAccelerationStructures();
 	createRayTracingScene(ctx);
@@ -983,42 +1055,7 @@ void ExamplePathTracer::renderHeadless(GfxContext* ctx)
 	{
 		SceneConstants constants = makeSceneConstants(size, frame);
 		Gfx_UpdateBuffer(ctx, m_sceneConstantBuffer, &constants, sizeof(constants));
-
-		Gfx_SetConstantBuffer(ctx, 0, m_sceneConstantBuffer);
-		Gfx_SetSampler(ctx, 0, m_samplerStates.anisotropicWrap);
-		Gfx_SetTexture(ctx, 0, m_envmap);
-		Gfx_SetStorageImage(ctx, 0, m_outputImage);
-		Gfx_SetStorageBuffer(ctx, 0, m_indexBuffer);
-		Gfx_SetStorageBuffer(ctx, 1, m_vertexBuffer);
-		Gfx_SetStorageBuffer(ctx, 2, m_envmapDistribution);
-		if (rayQuery)
-		{
-			if (m_materialBuffer.valid()) { Gfx_SetStorageBuffer(ctx, 3, m_materialBuffer); }
-			if (m_materialIndexBuffer.valid()) { Gfx_SetStorageBuffer(ctx, 4, m_materialIndexBuffer); }
-			Gfx_SetStorageBuffer(ctx, 5, m_focusFeedbackBuffer);
-			Gfx_SetStorageBuffer(ctx, 6, m_sobolBuffer);
-		}
-		else
-		{
-			Gfx_SetStorageBuffer(ctx, 3, m_focusFeedbackBuffer);
-			Gfx_SetStorageBuffer(ctx, 4, m_sobolBuffer);
-		}
-		Gfx_SetDescriptors(ctx, 1, m_materialDescriptorSet);
-		Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
-
-#if RUSH_RENDER_API == RUSH_RENDER_API_MTL
-		Gfx_TraceRays(ctx, m_rtPipeline, m_sbtBuffer, width, height);
-#else
-		if (rayQuery)
-		{
-			Gfx_SetComputePipeline(ctx, activeRayQueryPipeline(constants));
-			Gfx_Dispatch(ctx, divUp(width, PT_RAYQUERY_TILE_X), divUp(height, PT_RAYQUERY_TILE_Y), 1u);
-		}
-		else
-		{
-			Gfx_TraceRays(ctx, m_rtPipeline, m_sbtBuffer, width, height);
-		}
-#endif
+		traceFrame(ctx, constants, rayQuery, width, height);
 
 		Gfx_AddFullPipelineBarrier(ctx); // accumulation reads the previous frame's writes
 	}
@@ -1088,6 +1125,7 @@ void ExamplePathTracer::render()
 			framebufferSize, GfxFormat_RGBA32_Float, GfxUsageFlags::StorageImage_ShaderResource);
 
 		m_outputImage = Gfx_CreateTexture(outputImageDesc);
+		m_bentoSet1.reset();
 		resetAccumulation();
 	}
 
@@ -1119,47 +1157,7 @@ void ExamplePathTracer::render()
 		const bool inlineScene = useInlineScene();
 
 		GfxScope scope(ctx, inlineScene ? "RayQuery" : "RT");
-		Gfx_SetConstantBuffer(ctx, 0, m_sceneConstantBuffer);
-		Gfx_SetSampler(ctx, 0, m_samplerStates.anisotropicWrap);
-		Gfx_SetTexture(ctx, 0, m_envmap);
-		Gfx_SetStorageImage(ctx, 0, m_outputImage);
-		Gfx_SetStorageBuffer(ctx, 0, m_indexBuffer);
-		Gfx_SetStorageBuffer(ctx, 1, m_vertexBuffer);
-		Gfx_SetStorageBuffer(ctx, 2, m_envmapDistribution);
-		if (inlineScene)
-		{
-			if (m_materialBuffer.valid())
-			{
-				Gfx_SetStorageBuffer(ctx, 3, m_materialBuffer);
-			}
-			if (m_materialIndexBuffer.valid())
-			{
-				Gfx_SetStorageBuffer(ctx, 4, m_materialIndexBuffer);
-			}
-			Gfx_SetStorageBuffer(ctx, 5, m_focusFeedbackBuffer);
-			Gfx_SetStorageBuffer(ctx, 6, m_sobolBuffer);
-		}
-		else
-		{
-			Gfx_SetStorageBuffer(ctx, 3, m_focusFeedbackBuffer);
-			Gfx_SetStorageBuffer(ctx, 4, m_sobolBuffer);
-		}
-		Gfx_SetDescriptors(ctx, 1, m_materialDescriptorSet);
-		Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
-
-#if RUSH_RENDER_API == RUSH_RENDER_API_MTL
-		Gfx_TraceRays(ctx, m_rtPipeline, m_sbtBuffer, outputImageDesc.width, outputImageDesc.height);
-#else
-		if (inlineScene)
-		{
-			Gfx_SetComputePipeline(ctx, activeRayQueryPipeline(constants));
-			Gfx_Dispatch(ctx, divUp(outputImageDesc.width, PT_RAYQUERY_TILE_X), divUp(outputImageDesc.height, PT_RAYQUERY_TILE_Y), 1u);
-		}
-		else
-		{
-			Gfx_TraceRays(ctx, m_rtPipeline, m_sbtBuffer, outputImageDesc.width, outputImageDesc.height);
-		}
-#endif
+		traceFrame(ctx, constants, inlineScene, outputImageDesc.width, outputImageDesc.height);
 
 		if (m_focusPickRequested)
 		{
@@ -1871,16 +1869,27 @@ void ExamplePathTracer::createGpuScene()
 		material.normalLodBias = textureLodBias(material.normalTextureId);
 	}
 
-	if (!m_materials.empty())
+	// Inline kernels read the material tables unconditionally, so a scene without materials gets the
+	// defaults that the Metal kernel uses for a missing table.
+	std::vector<MaterialConstants> materials = m_materials;
+	if (materials.empty())
 	{
-		GfxBufferDesc materialDesc(GfxBufferFlags::Storage, GfxFormat_Unknown, u32(m_materials.size()), sizeof(MaterialConstants));
-		m_materialBuffer = Gfx_CreateBuffer(materialDesc, m_materials.data());
+		MaterialConstants material;
+		material.metallicFactor = 1.0f;
+		material.reflectance = 0.04f;
+		material.albedoLodBias = textureLodBias(0);
+		material.specularLodBias = textureLodBias(0);
+		material.normalLodBias = textureLodBias(0);
+		materials.push_back(material);
+	}
+	{
+		GfxBufferDesc materialDesc(GfxBufferFlags::Storage, GfxFormat_Unknown, u32(materials.size()), sizeof(MaterialConstants));
+		m_materialBuffer = Gfx_CreateBuffer(materialDesc, materials.data());
 	}
 
 	const u32 triangleCount = m_indexCount / 3;
-	if (triangleCount > 0)
 	{
-		std::vector<u32> materialIndices(triangleCount, 0);
+		std::vector<u32> materialIndices(std::max(triangleCount, 1u), 0);
 		for (const auto& segment : m_segments)
 		{
 			const u32 start = segment.indexOffset / 3;
@@ -1892,7 +1901,7 @@ void ExamplePathTracer::createGpuScene()
 			}
 		}
 
-		GfxBufferDesc indexDesc(GfxBufferFlags::Storage, GfxFormat_Unknown, triangleCount, sizeof(u32));
+		GfxBufferDesc indexDesc(GfxBufferFlags::Storage, GfxFormat_Unknown, u32(materialIndices.size()), sizeof(u32));
 		m_materialIndexBuffer = Gfx_CreateBuffer(indexDesc, materialIndices.data());
 	}
 
@@ -1906,6 +1915,59 @@ bool ExamplePathTracer::useInlineScene() const
 #else
 	return m_settings.m_tracingMode == int(TracingMode::RayQuery) && m_rayQueryPipeline.valid();
 #endif
+}
+
+void ExamplePathTracer::traceFrame(GfxContext* ctx, const SceneConstants& constants, bool inlineScene, u32 width, u32 height)
+{
+	Gfx_SetConstantBuffer(ctx, 0, m_sceneConstantBuffer);
+	Gfx_SetStorageBuffer(ctx, 0, m_indexBuffer);
+	Gfx_SetStorageBuffer(ctx, 1, m_vertexBuffer);
+	Gfx_SetStorageBuffer(ctx, 2, m_envmapDistribution);
+	if (inlineScene)
+	{
+		Gfx_SetStorageBuffer(ctx, 3, m_materialBuffer);
+		Gfx_SetStorageBuffer(ctx, 4, m_materialIndexBuffer);
+		Gfx_SetStorageBuffer(ctx, 5, m_focusFeedbackBuffer);
+		Gfx_SetStorageBuffer(ctx, 6, m_sobolBuffer);
+	}
+	else
+	{
+		Gfx_SetStorageBuffer(ctx, 3, m_focusFeedbackBuffer);
+		Gfx_SetStorageBuffer(ctx, 4, m_sobolBuffer);
+	}
+
+	if (m_bento && inlineScene)
+	{
+		if (!m_bentoSet1.valid())
+		{
+			m_bentoSet1 = Gfx_CreateDescriptorSet(bentoSet1Desc());
+			const GfxTexture               textures[] = {m_envmap.get()};
+			const GfxTexture               images[]   = {m_outputImage.get()};
+			const GfxAccelerationStructure scenes[]   = {m_tlas.get()};
+			Gfx_UpdateDescriptorSet(m_bentoSet1, nullptr, nullptr, textures, images, nullptr, scenes);
+		}
+		Gfx_SetDescriptors(ctx, 1, m_bentoSet1);
+		Gfx_SetDescriptors(ctx, 2, m_bentoSet2);
+		Gfx_SetDescriptors(ctx, 3, m_materialDescriptorSet);
+	}
+	else
+	{
+		Gfx_SetSampler(ctx, 0, m_samplerStates.anisotropicWrap);
+		Gfx_SetTexture(ctx, 0, m_envmap);
+		Gfx_SetStorageImage(ctx, 0, m_outputImage);
+		Gfx_SetDescriptors(ctx, 1, m_materialDescriptorSet);
+		Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
+	}
+
+	if (inlineScene && m_rayQueryPipeline.valid())
+	{
+		Gfx_SetComputePipeline(ctx, activeRayQueryPipeline(constants));
+		Gfx_Dispatch(ctx, divUp(width, PT_RAYQUERY_TILE_X), divUp(height, PT_RAYQUERY_TILE_Y), 1u);
+	}
+	else
+	{
+		Gfx_TraceRays(ctx, m_rtPipeline, m_sbtBuffer, width, height);
+	}
 }
 
 bool ExamplePathTracer::canUseFastPath(const SceneConstants& constants) const
@@ -2293,6 +2355,7 @@ void ExamplePathTracer::loadEnvmap(const char* filename)
 
 		GfxTextureDesc desc = GfxTextureDesc::make2D(width, height, GfxFormat_RGBA32_Float);
 		m_envmap = Gfx_CreateTexture(desc, img);
+		m_bentoSet1.reset();
 		m_envmapDistribution = Gfx_CreateBuffer(GfxBufferFlags::Storage, u32(pixelCount), sizeof(EnvmapCell), envmapDistributionBuffer.data());
 
 		free(img);
@@ -2304,6 +2367,7 @@ void ExamplePathTracer::loadEnvmap(const char* filename)
 		Vec4 img = Vec4(0, 0, 0, 1);
 		GfxTextureDesc desc = GfxTextureDesc::make2D(1, 1, GfxFormat_RGBA32_Float);
 		m_envmap = Gfx_CreateTexture(desc, &img);
+		m_bentoSet1.reset();
 
 		EnvmapCell envmapCell = {};
 		m_envmapDistribution = Gfx_CreateBuffer(GfxBufferFlags::Storage, 1, sizeof(EnvmapCell), &envmapCell);

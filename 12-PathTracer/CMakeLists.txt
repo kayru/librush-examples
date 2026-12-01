@@ -13,6 +13,7 @@ rush_add_app(12-PathTracer
 		PathTracerContext.glsl
 		PathTracerCore.glsl
 		PathTracerSampling.glsl
+		PathTracer.bento
 	LIBS
 		stb
 		tiny_obj_loader
@@ -27,6 +28,8 @@ set(shaderDependencies
 	PathTracerCore.glsl
 	PathTracerSampling.glsl
 )
+
+rush_shader_bento(PathTracer.bento ENTRIES main dev SPIRV_OPTIONS --vk-ray-query --vk-scalar-block-layout)
 
 if(APPLE AND DEFINED RUSH_RENDER_API AND RUSH_RENDER_API STREQUAL "MTL")
 	rush_shader_hlsl(Blit.hlsl vs_6_0)
