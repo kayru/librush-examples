@@ -62,7 +62,7 @@ ExampleRayTracing::ExampleRayTracing() : ExampleApp()
 	}
 
 	m_bento = g_shader == int(ShaderArg::Bento);
-	GfxShaderSource shaderSource = loadShaderFromFile(m_bento ? RUSH_SHADER_NAME("RayQuery.bento") : RUSH_SHADER_NAME("RayQuery.hlsl"));
+	GfxShaderSource shaderSource = loadShaderFromFile(m_bento ? RUSH_SHADER_NAME("RayQuery.bento.main") : RUSH_SHADER_NAME("RayQuery.hlsl"));
 	if (shaderSource.empty())
 	{
 		m_startupError = "Failed to load RayQuery shader.";
