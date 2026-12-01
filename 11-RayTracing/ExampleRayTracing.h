@@ -37,6 +37,8 @@ private:
 	GfxOwn<GfxComputePipeline>       m_pipeline;
 	GfxOwn<GfxAccelerationStructure> m_blas;
 	GfxOwn<GfxAccelerationStructure> m_tlas;
+	GfxOwn<GfxDescriptorSet>         m_traceDescriptors;
+	bool                             m_bento = true;
 
 	WindowEventListener m_windowEvents;
 	std::string m_startupError;

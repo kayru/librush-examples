@@ -6,6 +6,8 @@
 #include <Rush/UtilLog.h>
 #include <Rush/Window.h>
 
+#include <Common/CommandLine.h>
+
 #include <Rush/MathTypes.h>
 #include <Rush/UtilFile.h>
 #include <Rush/UtilHash.h>
@@ -16,6 +18,14 @@
 #endif
 
 static AppConfig g_appCfg;
+
+enum class ShaderArg
+{
+	Bento,
+	Native,
+};
+
+static int g_shader = int(ShaderArg::Bento);
 
 int main(int argc, char** argv)
 {
@@ -32,7 +42,11 @@ int main(int argc, char** argv)
 	Log::breakOnError = true;
 #endif
 
-	return Example_Main<ExampleRayTracing>(g_appCfg, argc, argv);
+	CommandLine args;
+	args.addChoice("shader", 0, &g_shader, {{"bento", int(ShaderArg::Bento)}, {"native", int(ShaderArg::Native)}},
+	    "Ray query shader source");
+
+	return Example_Main<ExampleRayTracing>(g_appCfg, argc, argv, &args);
 }
 
 
@@ -47,11 +61,16 @@ ExampleRayTracing::ExampleRayTracing() : ExampleApp()
 		return;
 	}
 
-	GfxShaderSource shaderSource = loadShaderFromFile(RUSH_SHADER_NAME("RayQuery.hlsl"));
+	m_bento = g_shader == int(ShaderArg::Bento);
+	GfxShaderSource shaderSource = loadShaderFromFile(m_bento ? RUSH_SHADER_NAME("RayQuery.bento") : RUSH_SHADER_NAME("RayQuery.hlsl"));
 	if (shaderSource.empty())
 	{
 		m_startupError = "Failed to load RayQuery shader.";
 		return;
+	}
+	if (m_bento)
+	{
+		shaderSource.entry = "main";
 	}
 
 	m_computeShader = Gfx_CreateComputeShader(shaderSource);
@@ -63,9 +82,20 @@ ExampleRayTracing::ExampleRayTracing() : ExampleApp()
 
 	GfxComputePipelineDesc pipelineDesc;
 	pipelineDesc.cs = m_computeShader.get();
-	pipelineDesc.bindings.descriptorSets[0].constantBuffers        = 1;
-	pipelineDesc.bindings.descriptorSets[0].rwImages               = 1;
-	pipelineDesc.bindings.descriptorSets[0].accelerationStructures = 1;
+	if (m_bento)
+	{
+		// Shokado puts buffers in set 0 and images and scenes in set 1.
+		pipelineDesc.bindings.descriptorSets[0].constantBuffers        = 1;
+		pipelineDesc.bindings.descriptorSets[1].rwImages               = 1;
+		pipelineDesc.bindings.descriptorSets[1].accelerationStructures = 1;
+		pipelineDesc.bindings.descriptorSets[1].stageFlags             = GfxStageFlags::Compute;
+	}
+	else
+	{
+		pipelineDesc.bindings.descriptorSets[0].constantBuffers        = 1;
+		pipelineDesc.bindings.descriptorSets[0].rwImages               = 1;
+		pipelineDesc.bindings.descriptorSets[0].accelerationStructures = 1;
+	}
 	pipelineDesc.workGroupSize = {8, 8, 1};
 
 	m_pipeline = Gfx_CreateComputePipeline(pipelineDesc);
@@ -98,6 +128,7 @@ void ExampleRayTracing::onUpdate()
 		    framebufferSize, GfxFormat_RGBA16_Float, GfxUsageFlags::StorageImage_ShaderResource);
 
 		m_outputImage = Gfx_CreateTexture(outputImageDesc);
+		m_traceDescriptors.reset();
 	}
 
 	{
@@ -120,9 +151,27 @@ void ExampleRayTracing::onUpdate()
 
 	GfxMarkerScope markerRT(ctx, "Ray Query");
 	Gfx_SetComputePipeline(ctx, m_pipeline);
-	Gfx_SetStorageImage(ctx, 0, m_outputImage);
 	Gfx_SetConstantBuffer(ctx, 0, m_constantBuffer);
-	Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
+	if (m_bento)
+	{
+		if (!m_traceDescriptors.valid())
+		{
+			GfxDescriptorSetDesc desc;
+			desc.rwImages               = 1;
+			desc.accelerationStructures = 1;
+			desc.stageFlags             = GfxStageFlags::Compute;
+			m_traceDescriptors          = Gfx_CreateDescriptorSet(desc);
+			const GfxTexture               images[]  = {m_outputImage.get()};
+			const GfxAccelerationStructure scenes[]  = {m_tlas.get()};
+			Gfx_UpdateDescriptorSet(m_traceDescriptors, nullptr, nullptr, nullptr, images, nullptr, scenes);
+		}
+		Gfx_SetDescriptors(ctx, 1, m_traceDescriptors);
+	}
+	else
+	{
+		Gfx_SetStorageImage(ctx, 0, m_outputImage);
+		Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
+	}
 
 	const u32 groupSizeX = 8;
 	const u32 groupSizeY = 8;

@@ -1,0 +1,24 @@
+import std;
+
+struct Trace {
+	[[constant(0)]] size:   i32x2,
+	[[image(0)]]    output: [image; 2]f32,
+	[[scene(0)]]    world:  scene,
+}
+
+[[stage(.Compute), workgroup_size(8, 8)]]
+fn main(cs: Trace) with (t: std::Dispatch) {
+	let at = t.thread.id.xy;
+	if at.x >= cs.size.x as u32 || at.y >= cs.size.y as u32 {
+		return;
+	}
+	let pixel = (f32x2 { at.x as f32, at.y as f32 } + 0.5) / f32x2 { cs.size.x as f32, cs.size.y as f32 };
+	let origin = f32x3 { ...(pixel - 0.5) * f32x2 { 2.0, -2.0 }, 0.0 };
+	let hit = std::trace(cs.world, std::r32 { origin, f32x3 { 0.0, 0.0, 1.0 }, 0.0, 1e9 });
+	let color = f32x3 { ...pixel, 0.0 } * 0.25;
+	if hit.found {
+		let b = hit.barycentrics;
+		color = f32x3 { 1.0 - b.x - b.y, b.x, b.y };
+	}
+	cs.output[...at] = f32x4 { ...color, 1.0 };
+}
