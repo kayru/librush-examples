@@ -65,6 +65,9 @@ static struct PathTracerArgs
 	int         sampler = 0;
 	int         tracing = int(TracingArg::RayQuery);
 	int         shader = int(ShaderArg::Bento);
+	Vec3        cameraEye;
+	Vec3        cameraTarget;
+	std::string camera;
 
 	bool hasRr = false;
 	bool hasNmBounce = false;
@@ -124,6 +127,7 @@ int main(int argc, char** argv)
 	    "Tracing mode (--out defaults to rayquery)");
 	args.addChoice("shader", 0, &g_args.shader, {{"bento", int(ShaderArg::Bento)}, {"native", int(ShaderArg::Native)}},
 	    "Ray query shader source");
+	args.addString("camera", 0, &g_args.camera, "X,Y,Z,X,Y,Z", "Camera position and target");
 	args.require("spp", "out");
 	args.require("width", "out");
 	args.require("height", "out");
@@ -139,6 +143,19 @@ int main(int argc, char** argv)
 	g_args.hasTexLod = args.isSet("texlod");
 	g_args.hasSampler = args.isSet("sampler");
 	g_args.hasTracing = args.isSet("tracing");
+
+	if (!g_args.camera.empty())
+	{
+		Vec3& eye = g_args.cameraEye;
+		Vec3& target = g_args.cameraTarget;
+		char end = 0;
+		if (sscanf(g_args.camera.c_str(), "%f,%f,%f,%f,%f,%f%c", &eye.x, &eye.y, &eye.z, &target.x, &target.y,
+		        &target.z, &end) != 6)
+		{
+			fprintf(stderr, "Error: 12-PathTracer: --camera takes six comma-separated numbers\n");
+			return 1;
+		}
+	}
 
 	// No window or swapchain when rendering offscreen
 	g_appCfg.headless = !g_args.out.empty();
@@ -433,6 +450,10 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 	}
 
 	// Applied after loadConfig so the command line wins over the saved config
+	if (!g_args.camera.empty())
+	{
+		m_camera.lookAt(g_args.cameraEye, g_args.cameraTarget);
+	}
 	if (g_args.hasRr)
 	{
 		m_settings.m_useRussianRoulette = g_args.rr != 0;
