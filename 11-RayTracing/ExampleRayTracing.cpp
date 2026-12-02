@@ -165,6 +165,7 @@ void ExampleRayTracing::onUpdate()
 			const GfxAccelerationStructure scenes[]  = {m_tlas.get()};
 			Gfx_UpdateDescriptorSet(m_traceDescriptors, nullptr, nullptr, nullptr, images, nullptr, scenes);
 		}
+		Gfx_AddImageBarrier(ctx, m_outputImage, GfxResourceState_General);
 		Gfx_SetDescriptors(ctx, 1, m_traceDescriptors);
 	}
 	else

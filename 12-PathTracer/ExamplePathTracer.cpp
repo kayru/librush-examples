@@ -1947,6 +1947,7 @@ void ExamplePathTracer::traceFrame(GfxContext* ctx, const SceneConstants& consta
 			const GfxAccelerationStructure scenes[]   = {m_tlas.get()};
 			Gfx_UpdateDescriptorSet(m_bentoSet1, nullptr, nullptr, textures, images, nullptr, scenes);
 		}
+		Gfx_AddImageBarrier(ctx, m_outputImage, GfxResourceState_General);
 		Gfx_SetDescriptors(ctx, 1, m_bentoSet1);
 		Gfx_SetDescriptors(ctx, 2, m_bentoSet2);
 		Gfx_SetDescriptors(ctx, 3, m_materialDescriptorSet);
