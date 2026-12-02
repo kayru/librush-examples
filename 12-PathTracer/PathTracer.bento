@@ -63,6 +63,7 @@ struct SceneConstants {
 	sample_frame_offset:     u32,
 	pixel_spread_angle:      f32,
 	world_scale:             f32,
+	has_masked_instance:     u32,
 }
 
 // Arrays keep the vertex tightly packed without scalar block layout.
@@ -91,6 +92,8 @@ struct Material {
 	albedo_lod_bias:     f32,
 	specular_lod_bias:   f32,
 	normal_lod_bias:     f32,
+	alpha_cutoff:        f32,
+	reserved:            [array; 3]u32,
 }
 
 [[layout(.Std430)]]
@@ -412,6 +415,39 @@ fn sample_texture(linear: sampler, id: u32, uv: f32x2, lod: f32) -> f32x4 {
 	return [sampled; 2]f32 { texture, linear }.sample(uv, std::Level { lod });
 }
 
+// The masked instance holds the triangles after the opaque ones and has the first as its id.
+fn triangle_of(hit: std::h32) -> u32 {
+	return hit.primitive + hit.instance_id;
+}
+
+[[any_hit]]
+fn cutout(hit: std::h32, constants: &constant SceneConstants, indices: &storage [array; _]u32,
+          vertices: &storage [array; _]Vertex, materials: &storage [array; _]Material,
+          material_indices: &storage [array; _]u32, linear: sampler) -> b32 {
+	let triangle = triangle_of(hit);
+	let material = materials[material_indices[triangle]];
+	let b = hit.barycentrics;
+	let uv0 = f32x2 { ...vertices[indices[triangle * 3]].texcoord };
+	let uv1 = f32x2 { ...vertices[indices[triangle * 3 + 1]].texcoord };
+	let uv2 = f32x2 { ...vertices[indices[triangle * 3 + 2]].texcoord };
+	let uv = uv0 * (1.0 - b.x - b.y) + uv1 * b.x + uv2 * b.y;
+	let id = material.albedo_texture_id;
+	let texel = id < MAX_TEXTURES ? sample_texture(linear, id, uv, 0.0).w : 1.0;
+	return texel * material.albedo_factor.w >= material.alpha_cutoff;
+}
+
+fn trace_scene(constants: &constant SceneConstants, indices: &storage [array; _]u32,
+               vertices: &storage [array; _]Vertex, materials: &storage [array; _]Material,
+               material_indices: &storage [array; _]u32, world: scene, linear: sampler, ray: std::r32,
+               flags: u32) -> std::h32 {
+	if constants.has_masked_instance == 0 {
+		return std::trace(world, ray, 0xff, flags | std::RAY_OPAQUE, constants, indices, vertices,
+			materials, material_indices, linear);
+	}
+	return std::trace(world, ray, 0xff, flags, constants, indices, vertices, materials,
+		material_indices, linear);
+}
+
 struct Bounce {
 	ray:   std::r32,
 	index: u32,
@@ -422,12 +458,14 @@ fn trace_fill(constants: &constant SceneConstants, indices: &storage [array; _]u
               material_indices: &storage [array; _]u32, world: scene, linear: sampler, bounce: Bounce,
               pl: &thread Payload) -> b32 {
 	let ray_dir = bounce.ray.direction;
-	let hit = std::trace(world, bounce.ray, 0xff, std::RAY_SKIP_BOXES);
+	let hit = trace_scene(constants, indices, vertices, materials, material_indices, world, linear,
+		bounce.ray, std::RAY_SKIP_BOXES);
 	if !hit.found {
 		return false;
 	}
-	let material = materials[material_indices[hit.primitive]];
-	let index_base = hit.primitive * 3;
+	let triangle = triangle_of(hit);
+	let material = materials[material_indices[triangle]];
+	let index_base = triangle * 3;
 
 	pl.hit_t = hit.t;
 	pl.cone_width += hit.t * pl.spread_angle;
@@ -747,7 +785,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 				}
 				break;
 			}
-			if !std::trace(world, ray, 0xff, SHADOW).found {
+			if !trace_scene(constants, indices, vertices, materials, material_indices, world, linear, ray, SHADOW).found {
 				if use_envmap {
 					let ls = sample_envmap(constants, envmap, world_to_envmap(constants, ray.direction));
 					result += throughput * ls.value * power_heuristic(scatter_pdf, ls.pdf);
@@ -810,7 +848,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 			let n_dot_l = std::dot(n, als.wi);
 			if als.valid && n_dot_l > 0.0 {
 				let shadow_ray = std::r32 { shade_point, als.wi, 0.0, als.dist * (1.0 - 1e-3) };
-				if !std::trace(world, shadow_ray, 0xff, SHADOW).found {
+				if !trace_scene(constants, indices, vertices, materials, material_indices, world, linear, shadow_ray, SHADOW).found {
 					let l = als.wi;
 					let h = std::normalize(v + l);
 					let n_dot_h = std::max(0.0, std::dot(n, h));
@@ -843,7 +881,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 			let shadow_ray = std::r32 { shadow_origin, l, 0.0, 1e9 };
 
 			let n_dot_l = std::dot(n, l);
-			if n_dot_l > 0.0 && light_pdf > 0.0 && !std::trace(world, shadow_ray, 0xff, SHADOW).found {
+			if n_dot_l > 0.0 && light_pdf > 0.0 && !trace_scene(constants, indices, vertices, materials, material_indices, world, linear, shadow_ray, SHADOW).found {
 				let h = std::normalize(v + l);
 				let n_dot_h = std::max(0.0, std::dot(n, h));
 				let l_dot_h = std::max(0.0, std::dot(l, h));

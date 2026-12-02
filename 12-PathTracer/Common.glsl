@@ -66,6 +66,7 @@ uniform SceneConstants
 	uint sampleFrameOffset; // added to the sampler seed only (not accumulation); decorrelates references
 	float pixelSpreadAngle; // ray-cone spread of one pixel (radians), drives texture LOD selection
 	float worldScale;       // uniform TLAS instance scale; vertex buffer positions are object-space
+	uint hasMaskedInstance;
 };
 
 layout(set=0, binding=1)
@@ -131,6 +132,8 @@ struct MaterialConstants
 	float albedoLodBias;   // baked 0.5*log2(w*h) per texture, avoids textureSize on the hit path
 	float specularLodBias;
 	float normalLodBias;
+	float alphaCutoff;
+	uint reserved[3];
 };
 
 #ifdef PT_CONFIG_RAYQUERY

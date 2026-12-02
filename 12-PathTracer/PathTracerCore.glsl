@@ -282,6 +282,7 @@ SHADER_INLINE MaterialConstants resolveMaterial(PathTracerContext ctx, uint prim
 	material.roughnessFactor = 1.0f;
 	material.reflectance = 0.04f;
 	material.materialMode = PT_MATERIAL_MODE_PBR_METALLIC_ROUGHNESS;
+	material.alphaCutoff = 0.0f;
 
 	uint materialIndex = 0u;
 	if (PT_HAS_MATERIAL_INDICES(ctx))
@@ -294,27 +295,42 @@ SHADER_INLINE MaterialConstants resolveMaterial(PathTracerContext ctx, uint prim
 	}
 	return material;
 }
+
+// The masked instance holds the triangles after the opaque ones and has the first as its id.
+SHADER_INLINE uint triangleOf(uint primId, uint instanceId)
+{
+	return primId + instanceId;
+}
+
+SHADER_INLINE bool alphaTestPasses(PathTracerContext ctx, uint triangle, vec2 bary)
+{
+	MaterialConstants material = resolveMaterial(ctx, triangle);
+	vec2 uv0 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, triangle * 3u + 0u)));
+	vec2 uv1 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, triangle * 3u + 1u)));
+	vec2 uv2 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, triangle * 3u + 2u)));
+	vec2 uv = uv0 * (1.0f - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+	float texel = material.albedoTextureId < PT_MAX_TEXTURES
+		? PT_TEXTURE(ctx, material.albedoTextureId, uv, 0.0f).w
+		: 1.0f;
+	return texel * material.albedoFactor.w >= material.alphaCutoff;
+}
 #endif
 
 // Trace wrappers: closest hit (fills payload) and any hit (shadow). One pair per config.
 #ifdef __METAL_VERSION__
 
-SHADER_INLINE PtHit toPtHit(intersection_result<triangle_data, instancing> res)
-{
-	PtHit hit;
-	hit.valid = res.type != intersection_type::none;
-	hit.t = res.distance;
-	hit.primId = res.primitive_id;
-	hit.bary = res.triangle_barycentric_coord;
-	hit.frontFacing = res.triangle_front_facing;
-	return hit;
-}
+typedef intersection_query<triangle_data, instancing> PtQuery;
 
-SHADER_INLINE bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex, INOUT(PtPayload) pl)
+SHADER_INLINE PtHit ptTraverse(PathTracerContext ctx, PtRay r, bool anyHit, bool opaque)
 {
-	intersector<triangle_data, instancing> it;
-	it.assume_geometry_type(geometry_type::triangle);
-	it.set_triangle_cull_mode(triangle_cull_mode::none);
+	intersection_params params;
+	params.assume_geometry_type(geometry_type::triangle);
+	params.set_triangle_cull_mode(triangle_cull_mode::none);
+	params.accept_any_intersection(anyHit);
+	if (opaque)
+	{
+		params.force_opacity(forced_opacity::opaque);
+	}
 
 	ray mr;
 	mr.origin = r.origin;
@@ -322,7 +338,39 @@ SHADER_INLINE bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex,
 	mr.min_distance = r.minT;
 	mr.max_distance = r.maxT;
 
-	PtHit hit = toPtHit(it.intersect(mr, ctx.s0->tlas));
+	PtQuery q;
+	q.reset(mr, ctx.s0->tlas, params);
+	while (q.next())
+	{
+		uint triangle = triangleOf(q.get_candidate_primitive_id(), q.get_candidate_user_instance_id());
+		if (alphaTestPasses(ctx, triangle, q.get_candidate_triangle_barycentric_coord()))
+		{
+			q.commit_triangle_intersection();
+		}
+	}
+
+	PtHit hit;
+	hit.valid = q.get_committed_intersection_type() != intersection_type::none;
+	hit.t = q.get_committed_distance();
+	hit.primId = triangleOf(q.get_committed_primitive_id(), q.get_committed_user_instance_id());
+	hit.bary = q.get_committed_triangle_barycentric_coord();
+	hit.frontFacing = q.is_committed_triangle_front_facing();
+	return hit;
+}
+
+// Opacity known when compiled keeps the faster traversal of opaque scenes on Apple GPUs.
+SHADER_INLINE PtHit ptTraceScene(PathTracerContext ctx, PtRay r, bool anyHit)
+{
+	if (PT_SCENE(ctx, hasMaskedInstance) == 0u)
+	{
+		return ptTraverse(ctx, r, anyHit, true);
+	}
+	return ptTraverse(ctx, r, anyHit, false);
+}
+
+SHADER_INLINE bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex, INOUT(PtPayload) pl)
+{
+	PtHit hit = ptTraceScene(ctx, r, false);
 	if (!hit.valid)
 	{
 		return false;
@@ -333,55 +381,58 @@ SHADER_INLINE bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex,
 
 SHADER_INLINE bool ptTraceShadow(PathTracerContext ctx, PtRay r)
 {
-	intersector<triangle_data, instancing> it;
-	it.assume_geometry_type(geometry_type::triangle);
-	it.set_triangle_cull_mode(triangle_cull_mode::none);
-	it.accept_any_intersection(true);
-
-	ray mr;
-	mr.origin = r.origin;
-	mr.direction = r.direction;
-	mr.min_distance = r.minT;
-	mr.max_distance = r.maxT;
-
-	return it.intersect(mr, ctx.s0->tlas).type != intersection_type::none;
+	return ptTraceScene(ctx, r, true).valid;
 }
 
 #elif defined(PT_CONFIG_RAYQUERY)
 
-// Inline ray query: same intersection contract as the Metal intersector above, expressed with
-// GL_EXT_ray_query. All geometry is opaque, so traversal auto-commits and proceed does no work.
-bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex, INOUT(PtPayload) pl)
+PtHit ptTraverse(PathTracerContext ctx, PtRay r, uint flags)
 {
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, TLAS, gl_RayFlagsOpaqueEXT, 0xFFu, r.origin, r.minT, r.direction, r.maxT);
-	while (rayQueryProceedEXT(rq)) {}
-
-	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+	rayQueryInitializeEXT(rq, TLAS, flags, 0xFFu, r.origin, r.minT, r.direction, r.maxT);
+	while (rayQueryProceedEXT(rq))
 	{
-		return false;
+		uint triangle = triangleOf(uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)),
+			uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)));
+		if (alphaTestPasses(ctx, triangle, rayQueryGetIntersectionBarycentricsEXT(rq, false)))
+		{
+			rayQueryConfirmIntersectionEXT(rq);
+		}
 	}
 
 	PtHit hit;
-	hit.valid = true;
+	hit.valid = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 	hit.t = rayQueryGetIntersectionTEXT(rq, true);
-	hit.primId = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+	hit.primId = triangleOf(uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)),
+		uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)));
 	hit.bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
 	hit.frontFacing = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+	return hit;
+}
 
-	// Single-geometry BLAS: primId is the global triangle index (matches the Metal kernel).
+PtHit ptTraceScene(PathTracerContext ctx, PtRay r, uint flags)
+{
+	if (PT_SCENE(ctx, hasMaskedInstance) == 0u)
+	{
+		return ptTraverse(ctx, r, flags | gl_RayFlagsOpaqueEXT);
+	}
+	return ptTraverse(ctx, r, flags);
+}
+
+bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex, INOUT(PtPayload) pl)
+{
+	PtHit hit = ptTraceScene(ctx, r, gl_RayFlagsNoneEXT);
+	if (!hit.valid)
+	{
+		return false;
+	}
 	fillPayload(ctx, hit, hit.primId * 3u, resolveMaterial(ctx, hit.primId), bounceIndex, r.direction, pl);
 	return true;
 }
 
 bool ptTraceShadow(PathTracerContext ctx, PtRay r)
 {
-	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, TLAS,
-		gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-		0xFFu, r.origin, r.minT, r.direction, r.maxT);
-	while (rayQueryProceedEXT(rq)) {}
-	return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+	return ptTraceScene(ctx, r, gl_RayFlagsTerminateOnFirstHitEXT).valid;
 }
 
 #elif defined(PT_CONFIG_SBT_RAYGEN)

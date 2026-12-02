@@ -879,27 +879,50 @@ void ExamplePathTracer::onUpdate()
 
 void ExamplePathTracer::createRayTracingScene(GfxContext* ctx)
 {
+	// Inline tracing keeps opaque and alpha-masked triangles in separate instances. The masked
+	// instance id is its first triangle in the index buffer.
+	struct Instance
+	{
+		const GfxOwn<GfxAccelerationStructure>* blas;
+		u32                                     id;
+	};
+
+	Instance instances[2] = {{&m_blas, 0}};
+	u32      instanceCount = 1;
+	if (m_maskedBlas.valid())
+	{
+		instances[instanceCount++] = {&m_maskedBlas, m_firstMaskedTriangle};
+	}
+
 	GfxAccelerationStructureDesc tlasDesc;
 	tlasDesc.type = GfxAccelerationStructureType::TopLevel;
-	tlasDesc.instanceCount = 1;
+	tlasDesc.instanceCount = instanceCount;
 	m_tlas = Gfx_CreateAccelerationStructure(tlasDesc);
 	m_bentoSet1.reset();
 
 	if (!m_rtInstanceBuffer.valid())
 	{
 		m_rtInstanceBuffer = Gfx_CreateBuffer(GfxBufferFlags::Transient | GfxBufferFlags::Storage,
-		    tlasDesc.instanceCount, (u32)sizeof(GfxRayTracingInstanceDesc));
+		    u32(RUSH_COUNTOF(instances)), (u32)sizeof(GfxRayTracingInstanceDesc));
 	}
 	{
 		Mat4 transform = (m_worldTransform * Mat4::scale(Vec3(m_settings.m_worldScale))).transposed();
-		auto instanceData = Gfx_BeginUpdateBuffer<GfxRayTracingInstanceDesc>(ctx, m_rtInstanceBuffer.get(), tlasDesc.instanceCount);
-		instanceData[0].init();
-		memcpy(instanceData[0].transform, &transform, sizeof(float) * 12);
-		instanceData[0].accelerationStructureHandle = Gfx_GetAccelerationStructureHandle(m_blas);
+		auto instanceData = Gfx_BeginUpdateBuffer<GfxRayTracingInstanceDesc>(ctx, m_rtInstanceBuffer.get(), instanceCount);
+		for (u32 i = 0; i < instanceCount; ++i)
+		{
+			instanceData[i].init();
+			memcpy(instanceData[i].transform, &transform, sizeof(float) * 12);
+			instanceData[i].instanceID = instances[i].id;
+			instanceData[i].instanceMask = 0xFF;
+			instanceData[i].accelerationStructureHandle = Gfx_GetAccelerationStructureHandle(*instances[i].blas);
+		}
 		Gfx_EndUpdateBuffer(ctx, m_rtInstanceBuffer);
 	}
 
-	Gfx_BuildAccelerationStructure(ctx, m_blas);
+	for (u32 i = 0; i < instanceCount; ++i)
+	{
+		Gfx_BuildAccelerationStructure(ctx, *instances[i].blas);
+	}
 	Gfx_AddFullPipelineBarrier(ctx);
 
 	Gfx_BuildAccelerationStructure(ctx, m_tlas, m_rtInstanceBuffer);
@@ -1025,6 +1048,7 @@ ExamplePathTracer::SceneConstants ExamplePathTracer::makeSceneConstants(Tuple2i 
 	constants.areaLightEdgeV = Vec4(m_areaLightEdgeV * worldScale);
 	constants.areaLightEmission = Vec4(m_areaLightEmission);
 	constants.worldScale = worldScale;
+	constants.hasMaskedInstance = m_blasIsInline && m_firstMaskedTriangle < m_indexCount / 3;
 	constants.normalMapBounceLimit = (u32)m_settings.m_normalMapBounceLimit;
 	constants.samplerMode = (u32)m_settings.m_samplerMode;
 	constants.sampleFrameOffset = m_headlessSampleOffset;
@@ -1545,6 +1569,7 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 			break;
 		case cgltf_alpha_mode_mask:
 			constants.alphaMode = AlphaMode::Mask;
+			constants.alphaCutoff = inMaterial.alpha_cutoff;
 			break;
 		}
 
@@ -1561,7 +1586,7 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 			constants.albedoFactor[0] = inMaterial.pbr_metallic_roughness.base_color_factor[0];
 			constants.albedoFactor[1] = inMaterial.pbr_metallic_roughness.base_color_factor[1];
 			constants.albedoFactor[2] = inMaterial.pbr_metallic_roughness.base_color_factor[2];
-			constants.albedoFactor[3] = 1.0;
+			constants.albedoFactor[3] = inMaterial.pbr_metallic_roughness.base_color_factor[3];
 
 			constants.metallicFactor = inMaterial.pbr_metallic_roughness.metallic_factor;
 			constants.roughnessFactor = inMaterial.pbr_metallic_roughness.roughness_factor;
@@ -1578,6 +1603,7 @@ bool ExamplePathTracer::loadModelGLTF(const char* filename)
 			constants.albedoFactor[0] = inMaterial.pbr_specular_glossiness.diffuse_factor[0];
 			constants.albedoFactor[1] = inMaterial.pbr_specular_glossiness.diffuse_factor[1];
 			constants.albedoFactor[2] = inMaterial.pbr_specular_glossiness.diffuse_factor[2];
+			constants.albedoFactor[3] = inMaterial.pbr_specular_glossiness.diffuse_factor[3];
 
 			constants.specularFactor[0] = inMaterial.pbr_specular_glossiness.specular_factor[0];
 			constants.specularFactor[1] = inMaterial.pbr_specular_glossiness.specular_factor[1];
@@ -1817,9 +1843,36 @@ void ExamplePathTracer::loadSceneData(ProceduralSceneData&& data)
 	createGpuScene();
 }
 
+void ExamplePathTracer::moveMaskedSegmentsLast()
+{
+	std::stable_partition(m_segments.begin(), m_segments.end(),
+	    [&](const MeshSegment& segment) { return m_materials[segment.material].alphaMode != AlphaMode::Mask; });
+
+	std::vector<u32> indices;
+	indices.reserve(m_indices.size());
+	m_firstMaskedTriangle = m_indexCount / 3;
+	for (MeshSegment& segment : m_segments)
+	{
+		if (m_materials[segment.material].alphaMode == AlphaMode::Mask)
+		{
+			m_firstMaskedTriangle = std::min(m_firstMaskedTriangle, u32(indices.size() / 3));
+		}
+
+		const u32 offset = u32(indices.size());
+		indices.insert(indices.end(), m_indices.begin() + segment.indexOffset,
+		    m_indices.begin() + segment.indexOffset + segment.indexCount);
+		segment.indexOffset = offset;
+	}
+
+	m_indices = std::move(indices);
+	m_indexCount = u32(m_indices.size());
+}
+
 void ExamplePathTracer::createGpuScene()
 {
 	RUSH_LOG("Uploading mesh to GPU");
+
+	moveMaskedSegmentsLast();
 
 	GfxBufferDesc vbDesc(GfxBufferFlags::Storage, GfxFormat_Unknown, m_vertexCount, sizeof(Vertex));
 	m_vertexBuffer = Gfx_CreateBuffer(vbDesc, m_vertices.data());
@@ -2074,20 +2127,34 @@ void ExamplePathTracer::createBottomLevelAccelerationStructure()
 
 	if (inlineScene)
 	{
-		// Single geometry over the whole mesh: primId is a global triangle index and the
-		// per-triangle material index buffer resolves the material inline (matches Metal).
-		geometries.reserve(1);
+		// A scene with only alpha-masked triangles has them in m_blas.
+		const u32 maskedFirstIndex = m_firstMaskedTriangle * 3;
+		const u32 ranges[2][2] = {{0, maskedFirstIndex}, {maskedFirstIndex, m_indexCount}};
+		for (u32 i = 0; i < 2; ++i)
+		{
+			if (ranges[i][0] == ranges[i][1])
+			{
+				continue;
+			}
 
-		GfxRayTracingGeometryDesc geometryDesc;
-		geometryDesc.indexBuffer       = m_indexBuffer.get();
-		geometryDesc.indexFormat       = ibFormat;
-		geometryDesc.indexCount        = m_indexCount;
-		geometryDesc.indexBufferOffset = 0;
-		geometryDesc.vertexBuffer      = m_vertexBuffer.get();
-		geometryDesc.vertexFormat      = GfxFormat::GfxFormat_RGB32_Float;
-		geometryDesc.vertexStride      = sizeof(Vertex);
-		geometryDesc.vertexCount       = m_vertexCount;
-		geometries.push_back(geometryDesc);
+			GfxRayTracingGeometryDesc geometryDesc;
+			geometryDesc.indexBuffer       = m_indexBuffer.get();
+			geometryDesc.indexFormat       = ibFormat;
+			geometryDesc.indexCount        = ranges[i][1] - ranges[i][0];
+			geometryDesc.indexBufferOffset = ranges[i][0] * ibStride;
+			geometryDesc.vertexBuffer      = m_vertexBuffer.get();
+			geometryDesc.vertexFormat      = GfxFormat::GfxFormat_RGB32_Float;
+			geometryDesc.vertexStride      = sizeof(Vertex);
+			geometryDesc.vertexCount       = m_vertexCount;
+			geometryDesc.isOpaque          = i == 0;
+
+			GfxAccelerationStructureDesc blasDesc;
+			blasDesc.type          = GfxAccelerationStructureType::BottomLevel;
+			blasDesc.geometryCount = 1;
+			blasDesc.geometries    = &geometryDesc;
+			GfxOwn<GfxAccelerationStructure>& blas = (i == 1 && m_blas.valid()) ? m_maskedBlas : m_blas;
+			blas = Gfx_CreateAccelerationStructure(blasDesc);
+		}
 	}
 	else
 	{
@@ -2132,11 +2199,14 @@ void ExamplePathTracer::createBottomLevelAccelerationStructure()
 		    GfxBufferFlags::Storage | GfxBufferFlags::RayTracing, u32(sbtData.size() / sbtRecordSize), sbtRecordSize, sbtData.data());
 	}
 
-	GfxAccelerationStructureDesc blasDesc;
-	blasDesc.type          = GfxAccelerationStructureType::BottomLevel;
-	blasDesc.geometryCount = u32(geometries.size());
-	blasDesc.geometries    = geometries.data();
-	m_blas                 = Gfx_CreateAccelerationStructure(blasDesc);
+	if (!inlineScene)
+	{
+		GfxAccelerationStructureDesc blasDesc;
+		blasDesc.type          = GfxAccelerationStructureType::BottomLevel;
+		blasDesc.geometryCount = u32(geometries.size());
+		blasDesc.geometries    = geometries.data();
+		m_blas                 = Gfx_CreateAccelerationStructure(blasDesc);
+	}
 
 	m_blasIsInline = inlineScene;
 }
@@ -2144,9 +2214,10 @@ void ExamplePathTracer::createBottomLevelAccelerationStructure()
 void ExamplePathTracer::rebuildAccelerationStructures()
 {
 	// Mode switch changes the BLAS layout (single vs per-segment); rebuild BLAS now, TLAS lazily in render().
-	m_tlas      = {};
-	m_sbtBuffer = {};
-	m_blas      = {};
+	m_tlas       = {};
+	m_sbtBuffer  = {};
+	m_blas       = {};
+	m_maskedBlas = {};
 	createBottomLevelAccelerationStructure();
 	resetAccumulation();
 }

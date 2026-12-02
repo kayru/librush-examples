@@ -49,6 +49,7 @@ struct SceneConstants
 	uint sampleFrameOffset;
 	float pixelSpreadAngle;
 	float worldScale;
+	uint hasMaskedInstance;
 };
 
 struct MaterialConstants
@@ -68,6 +69,8 @@ struct MaterialConstants
 	float albedoLodBias;
 	float specularLodBias;
 	float normalLodBias;
+	float alphaCutoff;
+	uint reserved[3];
 };
 
 struct Vertex

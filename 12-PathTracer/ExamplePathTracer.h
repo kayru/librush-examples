@@ -79,6 +79,7 @@ private:
 	GfxOwn<GfxBuffer> m_materialIndexBuffer;
 	GfxOwn<GfxBuffer> m_rtInstanceBuffer;
 	u32 m_indexCount = 0;
+	u32 m_firstMaskedTriangle = 0;
 	u32 m_vertexCount = 0;
 
 	struct TonemapConstants
@@ -122,6 +123,7 @@ private:
 		u32 sampleFrameOffset = 0;
 		float pixelSpreadAngle = 0.0f; // ray-cone spread of one pixel (radians), drives texture LOD
 		float worldScale = 1.0f;       // uniform TLAS instance scale; vertex buffer positions are object-space
+		u32 hasMaskedInstance = 0;
 	};
 
 	Mat4 m_worldTransform = Mat4::identity();
@@ -166,9 +168,11 @@ private:
 		float albedoLodBias = 0.0f;   // baked 0.5*log2(w*h) per texture, avoids textureSize on the hit path
 		float specularLodBias = 0.0f;
 		float normalLodBias = 0.0f;
+		float alphaCutoff = 0.5f;
+		u32 reserved[3] = {};
 	};
 
-	static_assert(sizeof(MaterialConstants) == 96, "MaterialConstants must stay tightly packed (scalar layout)");
+	static_assert(sizeof(MaterialConstants) == 112, "MaterialConstants must stay tightly packed (scalar layout)");
 
 	std::vector<MaterialConstants> m_materials;
 	GfxOwn<GfxBuffer> m_defaultConstantBuffer;
@@ -242,6 +246,7 @@ private:
 	GfxOwn<GfxDescriptorSet>         m_bentoSet1;
 	GfxOwn<GfxDescriptorSet>         m_bentoSet2;
 	GfxOwn<GfxAccelerationStructure> m_blas;
+	GfxOwn<GfxAccelerationStructure> m_maskedBlas;
 	GfxOwn<GfxAccelerationStructure> m_tlas;
 	GfxOwn<GfxBuffer>                m_sbtBuffer;
 	bool                             m_blasIsInline = false;
@@ -345,6 +350,7 @@ private:
 	void renderHeadless(GfxContext* ctx);
 	void traceFrame(GfxContext* ctx, const SceneConstants& constants, bool inlineScene, u32 width, u32 height);
 
+	void moveMaskedSegmentsLast();
 	void createGpuScene();
 	void createSobolBuffer();
 	const char* configModelName() const; // model path for the config key, or null when procedural
