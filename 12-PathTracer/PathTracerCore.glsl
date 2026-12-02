@@ -336,6 +336,7 @@ SHADER_INLINE bool ptTraceShadow(PathTracerContext ctx, PtRay r)
 	intersector<triangle_data, instancing> it;
 	it.assume_geometry_type(geometry_type::triangle);
 	it.set_triangle_cull_mode(triangle_cull_mode::none);
+	it.accept_any_intersection(true);
 
 	ray mr;
 	mr.origin = r.origin;

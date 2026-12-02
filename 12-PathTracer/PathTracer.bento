@@ -33,6 +33,7 @@ const SOBOL_STRIDE: u32 = 1024;
 const MAX_TEXTURES: u32 = 1024;
 
 const PI: f32 = 3.14159265358979323846;
+const SHADOW: u32 = std::RAY_FIRST_HIT | std::RAY_SKIP_BOXES;
 
 [[layout(.Std140)]]
 struct SceneConstants {
@@ -421,7 +422,7 @@ fn trace_fill(constants: &constant SceneConstants, indices: &storage [array; _]u
               material_indices: &storage [array; _]u32, world: scene, linear: sampler, bounce: Bounce,
               pl: &thread Payload) -> b32 {
 	let ray_dir = bounce.ray.direction;
-	let hit = std::trace(world, bounce.ray);
+	let hit = std::trace(world, bounce.ray, 0xff, std::RAY_SKIP_BOXES);
 	if !hit.found {
 		return false;
 	}
@@ -746,7 +747,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 				}
 				break;
 			}
-			if !std::trace(world, ray).found {
+			if !std::trace(world, ray, 0xff, SHADOW).found {
 				if use_envmap {
 					let ls = sample_envmap(constants, envmap, world_to_envmap(constants, ray.direction));
 					result += throughput * ls.value * power_heuristic(scatter_pdf, ls.pdf);
@@ -809,7 +810,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 			let n_dot_l = std::dot(n, als.wi);
 			if als.valid && n_dot_l > 0.0 {
 				let shadow_ray = std::r32 { shade_point, als.wi, 0.0, als.dist * (1.0 - 1e-3) };
-				if !std::trace(world, shadow_ray).found {
+				if !std::trace(world, shadow_ray, 0xff, SHADOW).found {
 					let l = als.wi;
 					let h = std::normalize(v + l);
 					let n_dot_h = std::max(0.0, std::dot(n, h));
@@ -842,7 +843,7 @@ fn render(constants: &constant SceneConstants, indices: &storage [array; _]u32,
 			let shadow_ray = std::r32 { shadow_origin, l, 0.0, 1e9 };
 
 			let n_dot_l = std::dot(n, l);
-			if n_dot_l > 0.0 && light_pdf > 0.0 && !std::trace(world, shadow_ray).found {
+			if n_dot_l > 0.0 && light_pdf > 0.0 && !std::trace(world, shadow_ray, 0xff, SHADOW).found {
 				let h = std::normalize(v + l);
 				let n_dot_h = std::max(0.0, std::dot(n, h));
 				let l_dot_h = std::max(0.0, std::dot(l, h));
