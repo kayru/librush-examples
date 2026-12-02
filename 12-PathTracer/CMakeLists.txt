@@ -29,7 +29,7 @@ set(shaderDependencies
 	PathTracerSampling.glsl
 )
 
-rush_shader_bento(PathTracer.bento ENTRIES main dev SPIRV_OPTIONS --vk-ray-query --vk-scalar-block-layout)
+rush_shader_bento(PathTracer.bento ENTRIES main dev SPIRV_OPTIONS --vk-ray-query)
 
 if(APPLE AND DEFINED RUSH_RENDER_API AND RUSH_RENDER_API STREQUAL "MTL")
 	rush_shader_hlsl(Blit.hlsl vs_6_0)

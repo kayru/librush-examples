@@ -64,15 +64,16 @@ struct SceneConstants {
 	world_scale:             f32,
 }
 
-[[layout(.Scalar)]]
+// Arrays keep the vertex tightly packed without scalar block layout.
+[[layout(.Std430)]]
 struct Vertex {
-	position: f32x3,
-	normal:   f32x3,
-	texcoord: f32x2,
-	tangent:  f32x4,
+	position: [array; 3]f32,
+	normal:   [array; 3]f32,
+	texcoord: [array; 2]f32,
+	tangent:  [array; 4]f32,
 }
 
-[[layout(.Scalar)]]
+[[layout(.Std430)]]
 struct Material {
 	albedo_factor:       f32x4,
 	specular_factor:     f32x4,
@@ -91,7 +92,7 @@ struct Material {
 	normal_lod_bias:     f32,
 }
 
-[[layout(.Scalar)]]
+[[layout(.Std430)]]
 struct EnvmapCell {
 	p: f32,
 	i: u32,
@@ -437,19 +438,29 @@ fn trace_fill(constants: &constant SceneConstants, indices: &storage [array; _]u
 	let v1 = vertices[indices[index_base + 1]];
 	let v2 = vertices[indices[index_base + 2]];
 
-	let normal = std::normalize(v0.normal * bary.x + v1.normal * bary.y + v2.normal * bary.z);
-	let edge_cross = std::cross(v1.position - v0.position, v2.position - v0.position);
+	let p0 = f32x3 { ...v0.position };
+	let p1 = f32x3 { ...v1.position };
+	let p2 = f32x3 { ...v2.position };
+	let uv0 = f32x2 { ...v0.texcoord };
+	let uv1 = f32x2 { ...v1.texcoord };
+	let uv2 = f32x2 { ...v2.texcoord };
+
+	let n0 = f32x3 { ...v0.normal };
+	let n1 = f32x3 { ...v1.normal };
+	let n2 = f32x3 { ...v2.normal };
+	let normal = std::normalize(n0 * bary.x + n1 * bary.y + n2 * bary.z);
+	let edge_cross = std::cross(p1 - p0, p2 - p0);
 	pl.geo_normal = std::normalize(edge_cross);
 
-	let uv = v0.texcoord * bary.x + v1.texcoord * bary.y + v2.texcoord * bary.z;
+	let uv = uv0 * bary.x + uv1 * bary.y + uv2 * bary.z;
 	pl.texcoord = uv;
 
 	// Ray-cone texture LOD (Ray Tracing Gems ch. 20). Materials carry the 0.5 * log2(w * h) term.
 	let use_texture_lod = (constants.flags & FLAG_USE_TEXTURE_LOD) != 0;
 	let triangle_lod = 0.0;
 	if use_texture_lod {
-		let duv1 = v1.texcoord - v0.texcoord;
-		let duv2 = v2.texcoord - v0.texcoord;
+		let duv1 = uv1 - uv0;
+		let duv2 = uv2 - uv0;
 		let uv_area = std::abs(duv1.x * duv2.y - duv1.y * duv2.x);
 		let ws = constants.world_scale;
 		let world_area = ws * ws * std::length(edge_cross);
@@ -487,7 +498,10 @@ fn trace_fill(constants: &constant SceneConstants, indices: &storage [array; _]u
 	pl.tangent = splat(0.0);
 	pl.bitangent = splat(0.0);
 
-	let tangent = v0.tangent * bary.x + v1.tangent * bary.y + v2.tangent * bary.z;
+	let t0 = f32x4 { ...v0.tangent };
+	let t1 = f32x4 { ...v1.tangent };
+	let t2 = f32x4 { ...v2.tangent };
+	let tangent = t0 * bary.x + t1 * bary.y + t2 * bary.z;
 	let tangent_len = std::length(tangent.xyz);
 	let has_tangent = false;
 	let has_bitangent = false;
