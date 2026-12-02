@@ -885,13 +885,16 @@ void ExamplePathTracer::createRayTracingScene(GfxContext* ctx)
 	{
 		const GfxOwn<GfxAccelerationStructure>* blas;
 		u32                                     id;
+		GfxRayTracingInstanceFlags              flags;
 	};
 
-	Instance instances[2] = {{&m_blas, 0}};
+	const bool opaqueBlas = m_blasIsInline && m_firstMaskedTriangle != 0;
+	Instance   instances[2] = {
+	    {&m_blas, 0, opaqueBlas ? GfxRayTracingInstanceFlags::ForceOpaque : GfxRayTracingInstanceFlags::None}};
 	u32      instanceCount = 1;
 	if (m_maskedBlas.valid())
 	{
-		instances[instanceCount++] = {&m_maskedBlas, m_firstMaskedTriangle};
+		instances[instanceCount++] = {&m_maskedBlas, m_firstMaskedTriangle, GfxRayTracingInstanceFlags::None};
 	}
 
 	GfxAccelerationStructureDesc tlasDesc;
@@ -914,6 +917,7 @@ void ExamplePathTracer::createRayTracingScene(GfxContext* ctx)
 			memcpy(instanceData[i].transform, &transform, sizeof(float) * 12);
 			instanceData[i].instanceID = instances[i].id;
 			instanceData[i].instanceMask = 0xFF;
+			instanceData[i].setFlags(instances[i].flags);
 			instanceData[i].accelerationStructureHandle = Gfx_GetAccelerationStructureHandle(*instances[i].blas);
 		}
 		Gfx_EndUpdateBuffer(ctx, m_rtInstanceBuffer);
