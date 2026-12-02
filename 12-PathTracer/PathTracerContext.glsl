@@ -5,7 +5,7 @@
 // body compiles for every backend. Metal is keyed on __METAL_VERSION__; each Vulkan entry
 // #defines its config token before including this:
 //   PT_CONFIG_SBT_RAYGEN  owns the SBT payload + render loop
-//   PT_CONFIG_SBT_HIT     closest-hit, only needs fillPayload (rmiss needs no token)
+//   PT_CONFIG_SBT_HIT     closest-hit and any-hit (rmiss needs no token)
 
 struct PtRay
 {

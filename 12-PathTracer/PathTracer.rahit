@@ -1,0 +1,32 @@
+#version 460
+#extension GL_EXT_ray_tracing : enable
+
+#define PT_CONFIG_SBT_HIT
+#include "Common.glsl"
+
+hitAttributeEXT vec2 hitAttributes;
+
+layout(shaderRecordEXT) buffer block
+{
+	MaterialConstants materialConstants;
+};
+
+void main()
+{
+	PathTracerContext ctx;
+
+	uint indexBase = materialConstants.firstIndex + gl_PrimitiveID * 3u;
+	vec2 uv0 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, indexBase + 0u)));
+	vec2 uv1 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, indexBase + 1u)));
+	vec2 uv2 = PT_VTX_UV(PT_VERTEX(ctx, PT_INDEX(ctx, indexBase + 2u)));
+	vec2 bary = hitAttributes;
+	vec2 uv = uv0 * (1.0f - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+
+	float texel = materialConstants.albedoTextureId < PT_MAX_TEXTURES
+		? PT_TEXTURE(ctx, materialConstants.albedoTextureId, uv, 0.0f).w
+		: 1.0f;
+	if (texel * materialConstants.albedoFactor.w < materialConstants.alphaCutoff)
+	{
+		ignoreIntersectionEXT;
+	}
+}

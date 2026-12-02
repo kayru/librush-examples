@@ -249,8 +249,10 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 		pipelineDesc.rayGen = loadShaderFromFile(RUSH_SHADER_NAME("PathTracer.rgen"));
 		pipelineDesc.miss = loadShaderFromFile(RUSH_SHADER_NAME("PathTracer.rmiss"));
 		pipelineDesc.closestHit = loadShaderFromFile(RUSH_SHADER_NAME("PathTracer.rchit"));
+		pipelineDesc.anyHit = loadShaderFromFile(RUSH_SHADER_NAME("PathTracer.rahit"));
 
-		if (pipelineDesc.rayGen.empty() || pipelineDesc.miss.empty() || pipelineDesc.closestHit.empty())
+		if (pipelineDesc.rayGen.empty() || pipelineDesc.miss.empty() || pipelineDesc.closestHit.empty()
+		    || pipelineDesc.anyHit.empty())
 		{
 			setError("Failed to load ray tracing shaders.");
 		}
@@ -2187,6 +2189,7 @@ void ExamplePathTracer::createBottomLevelAccelerationStructure()
 			geometryDesc.vertexFormat      = GfxFormat::GfxFormat_RGB32_Float;
 			geometryDesc.vertexStride      = sizeof(Vertex);
 			geometryDesc.vertexCount       = m_vertexCount;
+			geometryDesc.isOpaque          = m_materials[segment.material].alphaMode != AlphaMode::Mask;
 			geometries.push_back(geometryDesc);
 
 			u8* sbtRecord          = &sbtData[i * sbtRecordSize];

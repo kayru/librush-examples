@@ -4,6 +4,7 @@ rush_add_app(12-PathTracer
 		ExamplePathTracer.cpp
 		Blit.hlsl
 		BlitTonemap.hlsl
+		PathTracer.rahit
 		PathTracer.rchit
 		PathTracer.rgen
 		PathTracer.rmiss
@@ -39,6 +40,7 @@ if(APPLE AND DEFINED RUSH_RENDER_API AND RUSH_RENDER_API STREQUAL "MTL")
 else()
 	rush_shader_hlsl(Blit.hlsl vs_6_0)
 	rush_shader_hlsl(BlitTonemap.hlsl ps_6_0)
+	rush_shader_glsl(PathTracer.rahit DEPENDS ${shaderDependencies})
 	rush_shader_glsl(PathTracer.rchit DEPENDS ${shaderDependencies})
 	rush_shader_glsl(PathTracer.rgen DEPENDS ${shaderDependencies})
 	rush_shader_glsl(PathTracer.rmiss DEPENDS ${shaderDependencies})

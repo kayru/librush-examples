@@ -443,7 +443,7 @@ bool ptTraceFill(PathTracerContext ctx, PtRay r, uint bounceIndex, INOUT(PtPaylo
 	sbtPayload.bounceIndex = bounceIndex;
 	sbtPayload.coneWidth = pl.coneWidth;
 	sbtPayload.spreadAngle = pl.spreadAngle;
-	traceRayEXT(TLAS, gl_RayFlagsOpaqueEXT, 0xFFu, 0u, 1u, 0u,
+	traceRayEXT(TLAS, gl_RayFlagsNoneEXT, 0xFFu, 0u, 1u, 0u,
 		r.origin, r.minT, r.direction, r.maxT, 0);
 	pl = sbtPayload;
 	return sbtPayload.hitT >= 0.0;
@@ -454,7 +454,7 @@ bool ptTraceShadow(PathTracerContext ctx, PtRay r)
 	float savedHitT = sbtPayload.hitT;
 	sbtPayload.hitT = 0.0;
 	traceRayEXT(TLAS,
-		gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+		gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
 		0xFFu, 0u, 1u, 0u,
 		r.origin, r.minT, r.direction, r.maxT, 0);
 	bool isHit = sbtPayload.hitT >= 0.0;
