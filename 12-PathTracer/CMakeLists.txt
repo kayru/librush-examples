@@ -29,7 +29,8 @@ set(shaderDependencies
 	PathTracerSampling.glsl
 )
 
-rush_shader_bento(PathTracer.bento ENTRIES main dev SPIRV_OPTIONS --vk-ray-query)
+# Metal compiles PathTracer.metal with fast math by default.
+rush_shader_bento(PathTracer.bento ENTRIES main dev BTO_OPTIONS --math-flags=all SPIRV_OPTIONS --vk-ray-query)
 
 if(APPLE AND DEFINED RUSH_RENDER_API AND RUSH_RENDER_API STREQUAL "MTL")
 	rush_shader_hlsl(Blit.hlsl vs_6_0)
