@@ -61,28 +61,42 @@ ExampleRayTracing::ExampleRayTracing() : ExampleApp()
 		return;
 	}
 
-	m_bento = g_shader == int(ShaderArg::Bento);
-	GfxShaderSource shaderSource = loadShaderFromFile(m_bento ? RUSH_SHADER_NAME("RayQuery.bento.main") : RUSH_SHADER_NAME("RayQuery.hlsl"));
-	if (shaderSource.empty())
+	m_nativePipeline = createPipeline(false);
+	m_bentoPipeline  = createPipeline(true);
+	if (!m_nativePipeline.valid() && !m_bentoPipeline.valid())
 	{
-		m_startupError = "Failed to load RayQuery shader.";
+		m_startupError = "Failed to create RayQuery pipelines.";
 		return;
 	}
-	if (m_bento)
+
+	m_bento = m_bentoPipeline.valid() && (g_shader == int(ShaderArg::Bento) || !m_nativePipeline.valid());
+	m_windowEvents.setOwner(m_window);
+}
+
+GfxOwn<GfxComputePipeline> ExampleRayTracing::createPipeline(bool bento)
+{
+	GfxShaderSource shaderSource =
+	    loadShaderFromFile(bento ? RUSH_SHADER_NAME("RayQuery.bento.main") : RUSH_SHADER_NAME("RayQuery.hlsl"));
+	if (shaderSource.empty())
+	{
+		RUSH_LOG_ERROR("Failed to load %s RayQuery shader", bento ? "Bento" : "native");
+		return {};
+	}
+	if (bento)
 	{
 		shaderSource.entry = "main";
 	}
 
-	m_computeShader = Gfx_CreateComputeShader(shaderSource);
-	if (!m_computeShader.valid())
+	GfxOwn<GfxComputeShader> computeShader = Gfx_CreateComputeShader(shaderSource);
+	if (!computeShader.valid())
 	{
-		m_startupError = "Failed to create RayQuery shader.";
-		return;
+		RUSH_LOG_ERROR("Failed to create %s RayQuery shader", bento ? "Bento" : "native");
+		return {};
 	}
 
 	GfxComputePipelineDesc pipelineDesc;
-	pipelineDesc.cs = m_computeShader.get();
-	if (m_bento)
+	pipelineDesc.cs = computeShader.get();
+	if (bento)
 	{
 		// Shokado puts buffers in set 0 and images and scenes in set 1.
 		pipelineDesc.bindings.descriptorSets[0].constantBuffers        = 1;
@@ -98,16 +112,12 @@ ExampleRayTracing::ExampleRayTracing() : ExampleApp()
 	}
 	pipelineDesc.workGroupSize = {8, 8, 1};
 
-	m_pipeline = Gfx_CreateComputePipeline(pipelineDesc);
-	if (!m_pipeline.valid())
-	{
-		m_startupError = "Failed to create RayQuery pipeline.";
-		return;
-	}
+	return Gfx_CreateComputePipeline(pipelineDesc);
 }
 
 ExampleRayTracing::~ExampleRayTracing()
 {
+	m_windowEvents.setOwner(nullptr);
 }
 
 void ExampleRayTracing::onUpdate()
@@ -117,6 +127,16 @@ void ExampleRayTracing::onUpdate()
 		renderMessage(m_startupError.c_str());
 		return;
 	}
+
+	for (const WindowEvent& e : m_windowEvents)
+	{
+		if (e.type == WindowEventType_KeyDown && e.code == Key_B && m_nativePipeline.valid()
+		    && m_bentoPipeline.valid())
+		{
+			m_bento = !m_bento;
+		}
+	}
+	m_windowEvents.clear();
 
 	GfxContext* ctx = Platform_GetGfxContext();
 
@@ -150,7 +170,7 @@ void ExampleRayTracing::onUpdate()
 	}
 
 	GfxMarkerScope markerRT(ctx, "Ray Query");
-	Gfx_SetComputePipeline(ctx, m_pipeline);
+	Gfx_SetComputePipeline(ctx, m_bento ? m_bentoPipeline : m_nativePipeline);
 	Gfx_SetConstantBuffer(ctx, 0, m_constantBuffer);
 	if (m_bento)
 	{
@@ -195,6 +215,12 @@ void ExampleRayTracing::onUpdate()
 		m_prim->setTexture(m_outputImage);
 		Box2 rect(Vec2(0.0f), m_window->getSizeFloat());
 		m_prim->drawTexturedQuad(rect);
+
+		const bool  canSwitch = m_nativePipeline.valid() && m_bentoPipeline.valid();
+		const char* status    = m_bento ? (canSwitch ? "Shader: Bento [B]" : "Shader: Bento")
+		                                : (canSwitch ? "Shader: native [B]" : "Shader: native");
+		m_font->setScale(2.0f);
+		m_font->draw(m_prim, m_window->getSafeArea().m_min + Vec2(10.0f), status);
 
 		m_prim->end2D();
 

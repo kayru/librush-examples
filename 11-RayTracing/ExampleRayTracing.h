@@ -29,12 +29,13 @@ public:
 private:
 
 	void createScene(GfxContext* ctx);
+	GfxOwn<GfxComputePipeline> createPipeline(bool bento);
 
 	GfxOwn<GfxTexture> m_outputImage;
 	GfxOwn<GfxBuffer> m_constantBuffer;
 
-	GfxOwn<GfxComputeShader>         m_computeShader;
-	GfxOwn<GfxComputePipeline>       m_pipeline;
+	GfxOwn<GfxComputePipeline>       m_nativePipeline;
+	GfxOwn<GfxComputePipeline>       m_bentoPipeline;
 	GfxOwn<GfxAccelerationStructure> m_blas;
 	GfxOwn<GfxAccelerationStructure> m_tlas;
 	GfxOwn<GfxDescriptorSet>         m_traceDescriptors;
