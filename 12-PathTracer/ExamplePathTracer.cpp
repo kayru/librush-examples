@@ -262,7 +262,7 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 			}
 		}
 
-		if (m_startupError.empty() && caps.rayTracingInline && m_bento)
+		if (m_startupError.empty() && caps.rayTracingInline)
 		{
 			// Shokado puts buffers in set 0, textures, images and scenes in set 1, samplers in set 2 and
 			// arrays of stored handles in set 3.
@@ -289,11 +289,14 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 				return Gfx_CreateComputePipeline(desc);
 			};
 
-			m_rayQueryPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.main"), "main");
-			m_rayQueryDevPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.dev"), "dev");
-			if (!m_rayQueryPipeline.valid() || !m_rayQueryDevPipeline.valid())
+			m_bentoPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.main"), "main");
+			m_bentoDevPipeline = createBentoPipeline(RUSH_SHADER_NAME("PathTracer.bento.dev"), "dev");
+			if (!m_bentoPipeline.valid() || !m_bentoDevPipeline.valid())
 			{
-				setError("Failed to create Bento path tracer pipelines.");
+				RUSH_LOG_WARNING("Bento path tracer pipelines unavailable");
+				m_bentoPipeline.reset();
+				m_bentoDevPipeline.reset();
+				m_bento = false;
 			}
 			else
 			{
@@ -305,7 +308,7 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 
 #if RUSH_RENDER_API != RUSH_RENDER_API_MTL
 		// Inline ray-query path: same shading run from a compute shader. Bindings mirror PT_CONFIG_RAYQUERY.
-		if (m_startupError.empty() && caps.rayTracingInline && !m_bento)
+		if (m_startupError.empty() && caps.rayTracingInline)
 		{
 			const auto createRayQueryPipeline = [&](const char* shaderName) -> GfxOwn<GfxComputePipeline> {
 				GfxOwn<GfxComputeShader> cs = Gfx_CreateComputeShader(loadShaderFromFile(shaderName));
@@ -468,8 +471,13 @@ ExamplePathTracer::ExamplePathTracer() : ExampleApp(), m_boundingBox(Vec3(0.0f),
 	// Headless ignores the saved mode and defaults to ray query
 	if (g_args.hasTracing || !m_headlessOutPath.empty())
 	{
-		const bool useRayQuery = TracingArg(g_args.tracing) == TracingArg::RayQuery && m_rayQueryPipeline.valid();
+		const bool useRayQuery = TracingArg(g_args.tracing) == TracingArg::RayQuery && inlinePipeline().valid();
 		m_settings.m_tracingMode = int(useRayQuery ? TracingMode::RayQuery : TracingMode::RayTracingPipeline);
+	}
+	m_bento = m_bento && m_bentoPipeline.valid() && useInlineScene();
+	if (m_blas.valid() && useInlineScene() != m_blasIsInline)
+	{
+		rebuildAccelerationStructures();
 	}
 
 	m_cameraMan = new CameraManipulator();
@@ -594,6 +602,19 @@ void ExamplePathTracer::onUpdate()
 
 		ImGui::Begin("Menu");
 	bool renderSettingsChanged = false;
+	if (m_bentoPipeline.valid())
+	{
+#if RUSH_RENDER_API == RUSH_RENDER_API_MTL
+		const char* shaderItems[] = {"MSL", "Bento"};
+#else
+		const char* shaderItems[] = {"GLSL", "Bento"};
+#endif
+		int shader = usesBento() ? 1 : 0;
+		if (ImGuiExt::Combo("Shader [B]", &shader, shaderItems, (int)RUSH_COUNTOF(shaderItems)))
+		{
+			setBento(shader == 1);
+		}
+	}
 	renderSettingsChanged |= ImGui::Checkbox("Use envmap", &m_settings.m_useEnvmap);
 	renderSettingsChanged |= ImGui::Checkbox("Neutral background", &m_settings.m_useNeutralBackground);
 	renderSettingsChanged |= ImGui::Checkbox("Depth of Field", &m_settings.m_useDepthOfField);
@@ -698,6 +719,7 @@ void ExamplePathTracer::onUpdate()
 				if (ImGuiExt::Combo("Tracing mode", &tracingMode, tracingModeItems, (int)RUSH_COUNTOF(tracingModeItems)))
 				{
 					m_settings.m_tracingMode = tracingMode;
+					m_bento = m_bento && tracingMode == int(TracingMode::RayQuery);
 					rebuildAccelerationStructures();
 					renderSettingsChanged = true;
 				}
@@ -759,6 +781,10 @@ void ExamplePathTracer::onUpdate()
 			else if (e.code == Key_F)
 			{
 				focusOnCursor();
+			}
+			else if (e.code == Key_B)
+			{
+				setBento(!usesBento());
 			}
 			else if (e.code == Key_1)
 			{
@@ -1146,7 +1172,7 @@ void ExamplePathTracer::render()
 
 	Gfx_UpdateBuffer(ctx, m_sceneConstantBuffer, &constants, sizeof(constants));
 
-	const bool rtReady = (m_rtPipeline.valid() || m_rayQueryPipeline.valid()) && m_materialDescriptorSet.valid();
+	const bool rtReady = (m_rtPipeline.valid() || inlinePipeline().valid()) && m_materialDescriptorSet.valid();
 	if (m_valid && rtReady && trace)
 	{
 		if (!m_tlas.valid())
@@ -1914,8 +1940,32 @@ bool ExamplePathTracer::useInlineScene() const
 #if RUSH_RENDER_API == RUSH_RENDER_API_MTL
 	return true;
 #else
-	return m_settings.m_tracingMode == int(TracingMode::RayQuery) && m_rayQueryPipeline.valid();
+	return m_settings.m_tracingMode == int(TracingMode::RayQuery) && inlinePipeline().valid();
 #endif
+}
+
+GfxComputePipeline ExamplePathTracer::inlinePipeline() const
+{
+	return m_bento ? m_bentoPipeline.get() : m_rayQueryPipeline.get();
+}
+
+bool ExamplePathTracer::usesBento() const
+{
+	return m_bento && useInlineScene();
+}
+
+void ExamplePathTracer::setBento(bool bento)
+{
+	m_bento = bento && m_bentoPipeline.valid();
+	if (m_bento)
+	{
+		m_settings.m_tracingMode = int(TracingMode::RayQuery);
+	}
+	if (m_blas.valid() && useInlineScene() != m_blasIsInline)
+	{
+		rebuildAccelerationStructures();
+	}
+	resetAccumulation();
 }
 
 void ExamplePathTracer::traceFrame(GfxContext* ctx, const SceneConstants& constants, bool inlineScene, u32 width, u32 height)
@@ -1937,7 +1987,7 @@ void ExamplePathTracer::traceFrame(GfxContext* ctx, const SceneConstants& consta
 		Gfx_SetStorageBuffer(ctx, 4, m_sobolBuffer);
 	}
 
-	if (m_bento && inlineScene)
+	if (usesBento())
 	{
 		if (!m_bentoSet1.valid())
 		{
@@ -1961,7 +2011,7 @@ void ExamplePathTracer::traceFrame(GfxContext* ctx, const SceneConstants& consta
 		Gfx_SetAccelerationStructure(ctx, 0, m_tlas);
 	}
 
-	if (inlineScene && m_rayQueryPipeline.valid())
+	if (inlineScene && inlinePipeline().valid())
 	{
 		Gfx_SetComputePipeline(ctx, activeRayQueryPipeline(constants));
 		Gfx_Dispatch(ctx, divUp(width, PT_RAYQUERY_TILE_X), divUp(height, PT_RAYQUERY_TILE_Y), 1u);
@@ -1981,13 +2031,14 @@ bool ExamplePathTracer::canUseFastPath(const SceneConstants& constants) const
 
 GfxComputePipeline ExamplePathTracer::activeRayQueryPipeline(const SceneConstants& constants) const
 {
-	return canUseFastPath(constants) || !m_rayQueryDevPipeline.valid()
-	    ? m_rayQueryPipeline.get() : m_rayQueryDevPipeline.get();
+	const GfxComputePipeline fast = m_bento ? m_bentoPipeline.get() : m_rayQueryPipeline.get();
+	const GfxComputePipeline dev  = m_bento ? m_bentoDevPipeline.get() : m_rayQueryDevPipeline.get();
+	return canUseFastPath(constants) || !dev.valid() ? fast : dev;
 }
 
 void ExamplePathTracer::createBottomLevelAccelerationStructure()
 {
-	const bool rtReady = (m_rtPipeline.valid() || m_rayQueryPipeline.valid()) && m_materialDescriptorSet.valid();
+	const bool rtReady = (m_rtPipeline.valid() || inlinePipeline().valid()) && m_materialDescriptorSet.valid();
 	if (!rtReady)
 	{
 		return;
@@ -2195,7 +2246,11 @@ void ExamplePathTracer::loadConfig()
 #if RUSH_RENDER_API == RUSH_RENDER_API_MTL
 	m_settings.m_tracingMode = int(TracingMode::RayQuery);
 #else
-	if (m_settings.m_tracingMode == int(TracingMode::RayQuery) && !m_rayQueryPipeline.valid())
+	if (m_bento)
+	{
+		m_settings.m_tracingMode = int(TracingMode::RayQuery);
+	}
+	if (m_settings.m_tracingMode == int(TracingMode::RayQuery) && !inlinePipeline().valid())
 	{
 		m_settings.m_tracingMode = int(TracingMode::RayTracingPipeline);
 	}

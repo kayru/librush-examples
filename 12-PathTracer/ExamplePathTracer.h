@@ -236,6 +236,8 @@ private:
 	GfxOwn<GfxRayTracingPipeline>    m_rtPipeline;
 	GfxOwn<GfxComputePipeline>       m_rayQueryPipeline;    // default fast kernel
 	GfxOwn<GfxComputePipeline>       m_rayQueryDevPipeline; // PT_DEV_FEATURES variant (envmap/area light/debug/RR toggle)
+	GfxOwn<GfxComputePipeline>       m_bentoPipeline;
+	GfxOwn<GfxComputePipeline>       m_bentoDevPipeline;
 	bool                             m_bento = false;
 	GfxOwn<GfxDescriptorSet>         m_bentoSet1;
 	GfxOwn<GfxDescriptorSet>         m_bentoSet2;
@@ -327,6 +329,9 @@ private:
 	// True when the frame's flags match the default kernel's baked config (PT_DEV_ONLY_FLAGS).
 	bool canUseFastPath(const SceneConstants& constants) const;
 	GfxComputePipeline activeRayQueryPipeline(const SceneConstants& constants) const;
+	GfxComputePipeline inlinePipeline() const;
+	bool usesBento() const;
+	void setBento(bool bento);
 	void createBottomLevelAccelerationStructure();
 	void rebuildAccelerationStructures();
 
