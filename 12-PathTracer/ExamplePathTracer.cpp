@@ -1043,7 +1043,8 @@ void ExamplePathTracer::renderHeadless(GfxContext* ctx)
 	m_camera.setFov(focalLengthToFov(m_settings.m_focalLengthMM, m_settings.m_cameraSensorSizeMM.x));
 	m_camera.setAspect(float(width) / float(height));
 
-	GfxTextureDesc texDesc = GfxTextureDesc::make2D(size, GfxFormat_RGBA32_Float, GfxUsageFlags::StorageImage_ShaderResource);
+	GfxTextureDesc texDesc = GfxTextureDesc::make2D(
+	    size, GfxFormat_RGBA32_Float, GfxUsageFlags::StorageImage_ShaderResource | GfxUsageFlags::TransferSrc);
 	m_outputImage = Gfx_CreateTexture(texDesc);
 	m_bentoSet1.reset();
 
